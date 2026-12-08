@@ -459,8 +459,58 @@ jobs:
           fi
           echo 'APK contains no retired beta update repository reference'
 
-      - name: Create APK checksums
-        if: steps.validation.outputs.build_required == 'true'
+      - name: Sign GitHub test APK
+        if: steps.validation.outputs.build_required == 'true' && env.BUILD_TASK == 'assembleGithubNdebug'
+        id: test-apk
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          build_tools="$sdk/build-tools/36.0.0"
+          mapfile -d '' apks < <(find build/outputs/apk/github/ndebug -type f -name '*-unsigned.apk' -print0)
+          if [ "${#apks[@]}" -ne 1 ]; then
+            echo '::error::Expected exactly one unsigned GitHub test APK'
+            exit 1
+          fi
+
+          signing_dir="$(mktemp -d "$RUNNER_TEMP/test-signing.XXXXXXXX")"
+          trap 'rm -rf -- "$signing_dir"' EXIT
+          openssl rand -hex 32 > "$signing_dir/password"
+          keytool -genkeypair -storetype PKCS12 -keystore "$signing_dir/key.p12" \
+            -storepass:file "$signing_dir/password" -alias android-ci-test \
+            -keyalg RSA -keysize 3072 -validity 3650 -dname 'CN=Dashchan Ultra CI Test' -noprompt
+
+          apk="$RUNNER_TEMP/Dashchan-Ultra-${BUILD_SCOPE}-test.apk"
+          "$build_tools/zipalign" -P 16 -f 4 "${apks[0]}" "$signing_dir/aligned.apk"
+          "$build_tools/apksigner" sign --ks "$signing_dir/key.p12" --ks-key-alias android-ci-test \
+            --ks-pass "file:$signing_dir/password" --v4-signing-enabled false \
+            --out "$apk" "$signing_dir/aligned.apk"
+          "$build_tools/apksigner" verify --verbose "$apk"
+          "$build_tools/zipalign" -c -P 16 4 "$apk"
+          sha256sum "$apk" | sed "s|  $RUNNER_TEMP/|  |" > SHA256SUMS.txt
+          printf 'path=%s\n' "$apk" >> "$GITHUB_OUTPUT"
+
+      - name: Upload signed test APK
+        if: steps.test-apk.outputs.path != ''
+        id: upload-test-apk
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: ${{ steps.test-apk.outputs.path }}
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Link to the test APK
+        if: steps.upload-test-apk.outputs.artifact-url != ''
+        env:
+          APK_DOWNLOAD_URL: ${{ steps.upload-test-apk.outputs.artifact-url }}
+        run: |
+          {
+            printf '[Download the signed test APK (%s)](%s)\n\n' "$BUILD_SCOPE" "$APK_DOWNLOAD_URL"
+            printf '%s\n' 'Sign in to GitHub to download the APK. Each CI run uses a new test signing key, so Android cannot install it as an update over a different build.'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Create F-Droid APK checksums
+        if: steps.validation.outputs.build_required == 'true' && env.BUILD_TASK == 'assembleFdroidRelease'
         run: |
           set -euo pipefail
           mapfile -d '' apks < <(find build/outputs/apk -type f -name '*.apk' -print0 | sort -z)
@@ -471,7 +521,7 @@ jobs:
           sha256sum "${apks[@]}" > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: Upload APK, checksums and diagnostics
+      - name: Upload diagnostics and F-Droid build outputs
         if: always() && steps.validation.outputs.build_required == 'true'
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
@@ -479,7 +529,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
           path: |
-            build/outputs/apk/**/*.apk
+            build/outputs/apk/fdroid/**/*.apk
             SHA256SUMS.txt
             build-main.log
             build-tasks.log
