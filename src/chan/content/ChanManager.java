@@ -549,6 +549,19 @@ public class ChanManager {
 		return new Extension(item.changeLoadError(result.error), result.chan);
 	}
 
+	private static Extension loadBuiltinItalianChan(Fingerprints applicationFingerprints, String name,
+			String title, String locatorClass) {
+		MainApplication application = MainApplication.getInstance();
+		String prefix = "com.mishiranu.dashchan.chan.vichan.ItalianChan";
+		ExtensionItem item = new ExtensionItem(ExtensionItem.Type.CHAN, name, title,
+				ExtensionItem.TrustState.TRUSTED, application.getPackageName(), BuildConfig.VERSION_NAME,
+				BuildConfig.VERSION_CODE, application.getApplicationInfo(), applicationFingerprints,
+				MAX_VERSION, true, R.drawable.ic_public, null, null, prefix + "Configuration", prefix + "Performer",
+				prefix + "Locator$" + locatorClass, prefix + "Markup", true);
+		LoadChanResult result = loadChan(item, application.getPackageManager());
+		return new Extension(item.changeLoadError(result.error), result.chan);
+	}
+
 	private ChanManager() {
 		String packageName = MainApplication.getInstance().getPackageName();
 		Chan.Provider fallbackChanProvider = new Chan.Provider(null);
@@ -611,6 +624,10 @@ public class ChanManager {
 			Extension builtInSoyjak = loadBuiltinSoyjak(applicationFingerprints);
 			extensions.add(builtInSoyjak);
 			usedExtensionNames.add(builtInSoyjak.item.name);
+			extensions.add(loadBuiltinItalianChan(applicationFingerprints, "diochan", "DioChan", "Diochan"));
+			usedExtensionNames.add("diochan");
+			extensions.add(loadBuiltinItalianChan(applicationFingerprints, "vecchiochan", "Vecchiochan", "Vecchiochan"));
+			usedExtensionNames.add("vecchiochan");
 			Extension builtInAoba = loadBuiltinAoba(applicationFingerprints);
 			extensions.add(builtInAoba);
 			usedExtensionNames.add(builtInAoba.item.name);
