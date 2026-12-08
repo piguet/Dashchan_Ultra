@@ -1,6 +1,7 @@
-package com.mishiranu.dashchan.chan.soyjak;
+package com.mishiranu.dashchan.chan.vichan;
 
 import android.net.Uri;
+import chan.content.ChanLocator;
 import chan.content.model.FileAttachment;
 import chan.content.model.Post;
 import chan.content.model.Posts;
@@ -8,26 +9,28 @@ import chan.util.StringUtils;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-final class SoyjakModelMapper {
-	private static final Pattern MEDIA_ID = Pattern.compile("[a-zA-Z0-9_-]+");
-	private static final Pattern EXTENSION = Pattern.compile("\\.[a-zA-Z0-9]+");
-	private static final Pattern THUMBNAIL = Pattern.compile("[a-zA-Z0-9_-]+\\.[a-zA-Z0-9]+");
-
-	private SoyjakModelMapper() {}
-
-	static Posts readCatalogEntry(JSONObject starter, SoyjakChanLocator locator, String boardName) throws JSONException {
-		String threadNumber = readNumber(starter);
-		return threadPreview(starter, Collections.singletonList(readPost(starter, locator, boardName, threadNumber, true)));
+public final class VichanModelMapper {
+	public interface MediaResolver {
+		Media resolve(ChanLocator locator, String board, String mediaId, String extension, String thumbnail,
+				boolean hasThumbnail, boolean spoiler);
 	}
 
-	static Posts readPreview(JSONArray posts, SoyjakChanLocator locator, String boardName) throws JSONException {
+	public record Media(Uri file, Uri thumbnail) {}
+
+	private VichanModelMapper() {}
+
+	public static Posts readCatalogEntry(JSONObject starter, ChanLocator locator, String boardName, MediaResolver mediaResolver) throws JSONException {
+		String threadNumber = readNumber(starter);
+		return threadPreview(starter, Collections.singletonList(readPost(starter, locator, boardName, threadNumber, true, mediaResolver)));
+	}
+
+	public static Posts readPreview(JSONArray posts, ChanLocator locator, String boardName, MediaResolver mediaResolver) throws JSONException {
 		JSONObject starter = posts.getJSONObject(0);
-		return threadPreview(starter, readPosts(posts, locator, boardName, readNumber(starter)));
+		return threadPreview(starter, readPosts(posts, locator, boardName, readNumber(starter), mediaResolver));
 	}
 
 	private static Posts threadPreview(JSONObject starter, List<Post> posts) {
@@ -37,14 +40,14 @@ final class SoyjakModelMapper {
 		return new Posts(posts).addPostsCount(postsCount).addFilesCount(filesCount);
 	}
 
-	static ArrayList<Post> readPosts(JSONArray entries, SoyjakChanLocator locator, String boardName,
-			String threadNumber) throws JSONException {
+	public static ArrayList<Post> readPosts(JSONArray entries, ChanLocator locator, String boardName,
+			String threadNumber, MediaResolver mediaResolver) throws JSONException {
 		if (entries.length() == 0) {
 			throw new JSONException("Thread has no original post");
 		}
 		ArrayList<Post> posts = new ArrayList<>(entries.length());
 		for (int i = 0; i < entries.length(); i++) {
-			posts.add(readPost(entries.getJSONObject(i), locator, boardName, threadNumber, i == 0));
+			posts.add(readPost(entries.getJSONObject(i), locator, boardName, threadNumber, i == 0, mediaResolver));
 		}
 		return posts;
 	}
@@ -57,8 +60,8 @@ final class SoyjakModelMapper {
 		return Long.toString(number);
 	}
 
-	private static Post readPost(JSONObject value, SoyjakChanLocator locator, String boardName,
-			String threadNumber, boolean original) throws JSONException {
+	private static Post readPost(JSONObject value, ChanLocator locator, String boardName,
+			String threadNumber, boolean original, MediaResolver mediaResolver) throws JSONException {
 		String number = readNumber(value);
 		if (original ? !threadNumber.equals(number) || value.optLong("resto") != 0
 				: !threadNumber.equals(value.optString("resto")) || threadNumber.equals(number)) {
@@ -77,13 +80,13 @@ final class SoyjakModelMapper {
 				.setSticky(flag(value, "sticky")).setClosed(flag(value, "locked") || flag(value, "closed"))
 				.setCyclical(flag(value, "cyclical"));
 		ArrayList<FileAttachment> attachments = new ArrayList<>();
-		addAttachment(attachments, value, locator, boardName);
+		addAttachment(attachments, value, locator, boardName, mediaResolver);
 		JSONArray extra = value.optJSONArray("extra_files");
 		if (extra != null) {
 			for (int i = 0; i < extra.length(); i++) {
 				JSONObject file = extra.optJSONObject(i);
 				if (file != null) {
-					addAttachment(attachments, file, locator, boardName);
+					addAttachment(attachments, file, locator, boardName, mediaResolver);
 				}
 			}
 		}
@@ -91,23 +94,23 @@ final class SoyjakModelMapper {
 	}
 
 	private static void addAttachment(ArrayList<FileAttachment> attachments, JSONObject file,
-			SoyjakChanLocator locator, String boardName) {
+			ChanLocator locator, String boardName, MediaResolver mediaResolver) {
 		String mediaId = file.optString("tim");
 		String extension = file.optString("ext");
-		if (flag(file, "filedeleted") || flag(file, "pending_approval") || !MEDIA_ID.matcher(mediaId).matches()
-				|| !EXTENSION.matcher(extension).matches()) {
+		if (flag(file, "filedeleted") || flag(file, "pending_approval")) {
 			return;
 		}
-		String thumb = file.optString("thumb");
+		boolean spoiler = flag(file, "spoiler");
+		Media media = mediaResolver.resolve(locator, boardName, mediaId, extension, file.optString("thumb"),
+				file.optInt("tn_w") > 0 && file.optInt("tn_h") > 0, spoiler);
+		if (media == null) return;
 		String name = StringUtils.clearHtml(file.optString("filename"));
-		// The API also uses "file" and "spoiler" in place of thumbnail names.
-		Uri thumbnailUri = THUMBNAIL.matcher(thumb).matches() ? locator.buildPath(boardName, "thumb", thumb) : null;
-		attachments.add(new FileAttachment().setFileUri(locator, locator.buildPath(boardName, "src", mediaId + extension))
-				.setThumbnailUri(locator, thumbnailUri)
+		attachments.add(new FileAttachment().setFileUri(locator, media.file())
+				.setThumbnailUri(locator, media.thumbnail())
 				.setOriginalName(StringUtils.isEmpty(name) ? null : name + extension)
 				.setSize(Math.max(0, file.optInt("fsize")))
 				.setWidth(Math.max(0, file.optInt("w"))).setHeight(Math.max(0, file.optInt("h")))
-				.setSpoiler(flag(file, "spoiler")));
+				.setSpoiler(spoiler));
 	}
 
 	private static boolean flag(JSONObject value, String name) {

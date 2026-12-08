@@ -2,6 +2,7 @@ package com.mishiranu.dashchan.chan.soyjak;
 
 import android.net.Uri;
 import chan.content.Chan;
+import chan.content.ChanLocator;
 import chan.content.ChanPerformer;
 import chan.content.InvalidResponseException;
 import chan.content.model.Board;
@@ -12,10 +13,12 @@ import chan.http.HttpException;
 import chan.http.HttpRequest;
 import chan.http.HttpResponse;
 import chan.util.StringUtils;
+import com.mishiranu.dashchan.chan.vichan.VichanModelMapper;
 import com.mishiranu.dashchan.util.NetworkDiagnostics;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -25,6 +28,17 @@ import org.jsoup.nodes.Element;
 import org.jsoup.select.Elements;
 
 public class SoyjakChanPerformer extends ChanPerformer {
+	private static final Pattern MEDIA_ID = Pattern.compile("[a-zA-Z0-9_-]+");
+	private static final Pattern EXTENSION = Pattern.compile("\\.[a-zA-Z0-9]+");
+	private static final Pattern THUMBNAIL = Pattern.compile("[a-zA-Z0-9_-]+\\.[a-zA-Z0-9]+");
+
+	private static VichanModelMapper.Media resolveMedia(ChanLocator locator, String board, String mediaId,
+			String extension, String thumbnail, boolean hasThumbnail, boolean spoiler) {
+		if (!MEDIA_ID.matcher(mediaId).matches() || !EXTENSION.matcher(extension).matches()) return null;
+		Uri thumbnailUri = THUMBNAIL.matcher(thumbnail).matches() ? locator.buildPath(board, "thumb", thumbnail) : null;
+		return new VichanModelMapper.Media(locator.buildPath(board, "src", mediaId + extension), thumbnailUri);
+	}
+
 	@Override
 	public ReadBoardsResult onReadBoards(ReadBoardsData data) throws HttpException, InvalidResponseException {
 		SoyjakChanLocator locator = SoyjakChanLocator.get(this);
@@ -96,7 +110,7 @@ public class SoyjakChanPerformer extends ChanPerformer {
 		for (int i = 0; i < pages.length(); i++) {
 			JSONArray entries = pages.getJSONObject(i).getJSONArray("threads");
 			for (int j = 0; j < entries.length(); j++) {
-				threads.add(SoyjakModelMapper.readCatalogEntry(entries.getJSONObject(j), locator, boardName));
+				threads.add(VichanModelMapper.readCatalogEntry(entries.getJSONObject(j), locator, boardName, SoyjakChanPerformer::resolveMedia));
 			}
 		}
 		return threads;
@@ -118,7 +132,7 @@ public class SoyjakChanPerformer extends ChanPerformer {
 		ArrayList<Posts> threads = new ArrayList<>();
 		JSONArray entries = page.getJSONArray("threads");
 		for (int i = 0; i < entries.length(); i++) {
-			threads.add(SoyjakModelMapper.readPreview(entries.getJSONObject(i).getJSONArray("posts"), locator, boardName));
+			threads.add(VichanModelMapper.readPreview(entries.getJSONObject(i).getJSONArray("posts"), locator, boardName, SoyjakChanPerformer::resolveMedia));
 		}
 		return threads;
 	}
@@ -141,7 +155,8 @@ public class SoyjakChanPerformer extends ChanPerformer {
 
 	static List<Post> parseThread(JSONObject thread, SoyjakChanLocator locator, String boardName,
 			String threadNumber) throws JSONException {
-		return SoyjakModelMapper.readPosts(thread.getJSONArray("posts"), locator, boardName, threadNumber);
+		return VichanModelMapper.readPosts(thread.getJSONArray("posts"), locator, boardName, threadNumber,
+				SoyjakChanPerformer::resolveMedia);
 	}
 
 	private static void recordParse(HttpResponse response, String resource, boolean success, int count) {
