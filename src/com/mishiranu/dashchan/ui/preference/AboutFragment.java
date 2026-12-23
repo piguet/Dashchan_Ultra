@@ -6,7 +6,6 @@ import android.content.Context;
 import android.content.DialogInterface;
 import android.net.Uri;
 import android.os.Bundle;
-import android.text.format.DateFormat;
 import android.view.View;
 import androidx.annotation.NonNull;
 import androidx.fragment.app.DialogFragment;
@@ -29,6 +28,7 @@ import com.mishiranu.dashchan.ui.preference.core.PreferenceFragment;
 import com.mishiranu.dashchan.util.NavigationUtils;
 import com.mishiranu.dashchan.util.ConcurrentUtils;
 import com.mishiranu.dashchan.util.IOUtils;
+import com.mishiranu.dashchan.util.PostDateFormatter;
 import com.mishiranu.dashchan.util.SharedPreferences;
 import com.mishiranu.dashchan.util.WebViewUtils;
 import com.mishiranu.dashchan.widget.ClickableToast;
@@ -85,7 +85,7 @@ public class AboutFragment extends PreferenceFragment implements FragmentHandler
 				updateChannelPreference.setOnBeforeChangeListener((preference, value) -> {
 					if (!confirmingBetaChannel && Preferences.UpdateChannel.BETA.value.equals(value) &&
 							!Preferences.UpdateChannel.BETA.value.equals(preference.getValue())) {
-						new MessageDialog.Builder(requireContext())
+						new MessageDialog.Builder(requireContext()).withPredictiveDismissal()
 								.setTitle(R.string.update_channel_beta)
 								.setMessage(R.string.beta_update_channel_warning__sentence)
 								.setNegativeButton(android.R.string.cancel, null)
@@ -128,7 +128,7 @@ public class AboutFragment extends PreferenceFragment implements FragmentHandler
 				.setOnClickListener(p -> ((FragmentHandler) requireActivity())
 						.pushFragment(new TextFragment(TextFragment.Type.LICENSES)));
 		String versionDate = TextFragment.formatChangelogDate
-				(DateFormat.getDateFormat(requireContext()), BuildConfig.VERSION_DATE);
+				(PostDateFormatter.createDateFormat(requireContext()), BuildConfig.VERSION_DATE);
 		addButton(getString(R.string.version), BuildConfig.VERSION_NAME +
 				(versionDate != null ? " " + versionDate : ""));
 		String webViewProvider = WebViewUtils.getProviderSummary(requireContext());
@@ -178,7 +178,7 @@ public class AboutFragment extends PreferenceFragment implements FragmentHandler
 		@Override
 		public AlertDialog onCreateDialog(Bundle savedInstanceState) {
 			String[] items = {getString(R.string.save_data), getString(R.string.restore_data)};
-			return MotionDialogBuilder.standard(requireContext())
+			return MotionDialogBuilder.standard(requireContext()).withPredictiveDismissal()
 					.setItems(items, this)
 					.setNegativeButton(android.R.string.cancel, null)
 					.create();
@@ -219,7 +219,7 @@ public class AboutFragment extends PreferenceFragment implements FragmentHandler
 		public AlertDialog onCreateDialog(Bundle savedInstanceState) {
 			ArrayList<String> names = requireArguments().getStringArrayList(EXTRA_NAMES);
 			String[] items = CommonUtils.toArray(names, String.class);
-			return MotionDialogBuilder.standard(requireContext())
+			return MotionDialogBuilder.standard(requireContext()).withPredictiveDismissal()
 					.setTitle(R.string.restore_data)
 					.setItems(items, (d, which) -> {
 						String path = requireArguments().getStringArrayList(EXTRA_FILES).get(which);
@@ -265,7 +265,7 @@ public class AboutFragment extends PreferenceFragment implements FragmentHandler
 			for (int i = 0; i < checkedItems.length; i++) {
 				checkedItems[i] = checked == null || checked.contains(entryNames.get(i));
 			}
-			return MotionDialogBuilder.standard(requireContext())
+			return MotionDialogBuilder.standard(requireContext()).withPredictiveDismissal()
 					.setTitle(R.string.restore_data)
 					.setMultiChoiceItems(items, checkedItems,
 							(d, which, isChecked) -> checkedItems[which] = isChecked)
@@ -329,6 +329,7 @@ public class AboutFragment extends PreferenceFragment implements FragmentHandler
 		@Override
 		public ProgressDialog onCreateDialog(Bundle savedInstanceState) {
 			ProgressDialog dialog = ProgressDialog.standard(requireContext(), null);
+			if (isCancelable()) com.mishiranu.dashchan.widget.PredictiveBackMotion.installDialogDismissal(dialog);
 			dialog.setMessage(getString(R.string.processing_data__ellipsis));
 			dialog.setButton(DialogInterface.BUTTON_NEGATIVE, getString(android.R.string.cancel),
 					(d, which) -> dismiss());

@@ -981,6 +981,11 @@ public class ChanPerformer implements Chan.Linked {
 				return openable.getMimeType();
 			}
 
+			public boolean isReencodingReady() {
+				ensureOpenable();
+				return reencoding == null || openable.hasEncodedImage();
+			}
+
 			@Public
 			public InputStream openInputSteam() throws IOException {
 				ensureOpenable();
@@ -1391,9 +1396,16 @@ public class ChanPerformer implements Chan.Linked {
 	/** Internal opt-in for captcha dialogs. Refresh returns ForegroundManager.IMAGE_CHOICE_REFRESH. */
 	protected final Integer requireUserImageSingleChoice(int selected, Bitmap[] images, String descriptionText,
 			Bitmap descriptionImage, boolean allowRefresh) throws HttpException {
+		return requireUserImageSingleChoice(3, selected, images, descriptionText, descriptionImage,
+				allowRefresh);
+	}
+
+	/** Same as above with an explicit grid width for wide or tall server images. */
+	protected final Integer requireUserImageSingleChoice(int columns, int selected, Bitmap[] images,
+			String descriptionText, Bitmap descriptionImage, boolean allowRefresh) throws HttpException {
 		checkPerformerRequireCall();
 		try {
-			return ForegroundManager.getInstance().requireUserImageSingleChoice(3, selected, images,
+			return ForegroundManager.getInstance().requireUserImageSingleChoice(columns, selected, images,
 					descriptionText, descriptionImage, allowRefresh);
 		} catch (InterruptedException e) {
 			Thread.currentThread().interrupt();
@@ -1424,12 +1436,28 @@ public class ChanPerformer implements Chan.Linked {
 		}
 
 		private static boolean prepareReadRetry(HttpException exception, int failedAttempt, HttpHolder holder) {
-			if (failedAttempt >= READ_MAX_ATTEMPTS || !exception.isRetryableReadException()) return false;
+			if (holder != null && holder.deferAutomaticReadIfNetworkBlocked()) return false;
+			boolean adaptive = holder != null && holder.isAdaptiveAutomaticRead();
+			if (adaptive) {
+				int status = exception.getResponseCode();
+				if (status <= 0) status = holder.getWatcherStatus();
+				if (!com.mishiranu.dashchan.content.service.WatcherSiteAvailability.networkAllowed()) {
+					holder.deferAutomaticReadIfNetworkBlocked();
+					return false;
+				}
+				ErrorItem.Type type = exception.getErrorItemAndHandle().type;
+				if (!com.mishiranu.dashchan.content.service.WatcherSitePolicy.mayRetry(failedAttempt, status,
+						type == ErrorItem.Type.READ_TIMEOUT || type == ErrorItem.Type.CONNECT_TIMEOUT,
+						holder.isWatcherChallenge())) return false;
+			} else if (failedAttempt >= READ_MAX_ATTEMPTS || !exception.isRetryableReadException()) return false;
 			// Only complete read operations use this helper. Mutating operations must never be retried here.
 			int delay = Math.min(5000, ((failedAttempt - 1) / 3 + 1) * 1000);
 			Logger.write(Logger.Type.DEBUG, "ReadRetry", "attempt", failedAttempt + 1,
-					"of", READ_MAX_ATTEMPTS, "delay", delay);
-			boolean proceed = CancellableSleep.await(delay, () -> holder != null && holder.isInterrupted());
+					"of", adaptive ? 2 : READ_MAX_ATTEMPTS, "delay", delay);
+			if (adaptive) com.mishiranu.dashchan.util.NetworkActivityDiagnostics.event(
+					"event=watcher_read_retry attempt=" + (failedAttempt + 1) + " delay_ms=" + delay, true);
+			boolean proceed = CancellableSleep.await(delay, () -> holder != null && (holder.isInterrupted()
+					|| holder.deferAutomaticReadIfNetworkBlocked()));
 			if (!proceed) Logger.write(Logger.Type.DEBUG, "ReadRetry", "backoff_cancelled");
 			return proceed;
 		}

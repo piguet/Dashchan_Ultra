@@ -43,15 +43,22 @@ import chan.http.HttpHolder;
 import chan.util.CommonUtils;
 import chan.util.StringUtils;
 import com.mishiranu.dashchan.R;
+import com.mishiranu.dashchan.chan.fourchan.FourchanChanConfiguration;
+import com.mishiranu.dashchan.chan.fourchan.FourchanDiagnostics;
 import com.mishiranu.dashchan.chan.pikabu.PikabuChanConfiguration;
+import com.mishiranu.dashchan.chan.soyjak.SoyjakChanConfiguration;
+import com.mishiranu.dashchan.chan.soyjak.SoyjakDiagnostics;
 import com.mishiranu.dashchan.chan.zchan.ZchanChanConfiguration;
 import com.mishiranu.dashchan.content.Preferences;
 import com.mishiranu.dashchan.content.async.HttpHolderTask;
 import com.mishiranu.dashchan.content.async.TaskViewModel;
 import com.mishiranu.dashchan.content.database.ChanDatabase;
 import com.mishiranu.dashchan.content.model.ErrorItem;
+import com.mishiranu.dashchan.ui.BrowserFragment;
 import com.mishiranu.dashchan.ui.FragmentHandler;
 import com.mishiranu.dashchan.ui.KohlchanAccessDialog;
+import com.mishiranu.dashchan.ui.SoyjakPostScenesProgress;
+import com.mishiranu.dashchan.ui.posting.SoyjakPostScenes;
 import com.mishiranu.dashchan.ui.preference.core.CheckPreference;
 import com.mishiranu.dashchan.ui.preference.core.MultipleEditPreference;
 import com.mishiranu.dashchan.ui.preference.core.Preference;
@@ -61,7 +68,10 @@ import com.mishiranu.dashchan.util.LocalNetworkPermission;
 import com.mishiranu.dashchan.util.ResourceUtils;
 import com.mishiranu.dashchan.util.SharedPreferences;
 import com.mishiranu.dashchan.util.WebViewUtils;
+import com.mishiranu.dashchan.chan.SiteAccess;
+import com.mishiranu.dashchan.ui.SiteAccessAction;
 import com.mishiranu.dashchan.widget.ClickableToast;
+import com.mishiranu.dashchan.widget.MessageDialog;
 import com.mishiranu.dashchan.widget.ProgressDialog;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -78,7 +88,7 @@ public class ChanFragment extends PreferenceFragment implements FragmentHandler.
 	private final ActivityResultLauncher<String> localNetworkPermission = registerForActivityResult(
 			new ActivityResultContracts.RequestPermission(), granted -> {
 				if (!granted && isAdded() && getView() != null) {
-					MotionDialogBuilder.standard(requireContext())
+					MotionDialogBuilder.standard(requireContext()).withPredictiveDismissal()
 							.setMessage(R.string.local_network_access_denied)
 							.setNegativeButton(android.R.string.cancel, null)
 							.setPositiveButton(R.string.local_network_app_settings, (dialog, which) ->
@@ -86,6 +96,11 @@ public class ChanFragment extends PreferenceFragment implements FragmentHandler.
 							.show();
 				}
 			});
+
+	private Preference<Void> soyjakScenesPreference;
+	private final Runnable updateSoyjakScenes = () -> {
+		if (soyjakScenesPreference != null) soyjakScenesPreference.invalidate();
+	};
 
 	private Preference<List<String>> captchaPassPreference;
 	private Preference<List<String>> userAuthorizationPreference;
@@ -118,6 +133,33 @@ public class ChanFragment extends PreferenceFragment implements FragmentHandler.
 		warning.setSpan(new ForegroundColorSpan(ResourceUtils.getColor(requireContext(), R.attr.colorTextError)),
 				0, warning.length(), SpannableStringBuilder.SPAN_EXCLUSIVE_EXCLUSIVE);
 		return warning;
+	}
+
+	private void resetSoyjakSession() {
+		CookieManager cookieManager = CookieManager.getInstance();
+		String[] urls = {"https://soyjak.st/", "https://4.p.soyjak.st/", "https://6.p.soyjak.st/"};
+		for (String url : urls) {
+			String cookies = cookieManager.getCookie(url);
+			if (StringUtils.isEmpty(cookies)) continue;
+			for (String part : cookies.split("; *")) {
+				int equals = part.indexOf('=');
+				if (equals <= 0) continue;
+				String name = part.substring(0, equals).trim();
+				if (name.isEmpty()) continue;
+				String expired = name + "=; Max-Age=0; Path=/; Secure";
+				cookieManager.setCookie(url, expired);
+				cookieManager.setCookie(url, expired + "; Domain=.soyjak.st");
+			}
+		}
+		cookieManager.flush();
+		Chan chan = Chan.get(getChanName());
+		if (chan != null && chan.configuration instanceof SoyjakChanConfiguration) {
+			SoyjakChanConfiguration configuration = (SoyjakChanConfiguration) chan.configuration;
+			configuration.storeCookie(SoyjakDiagnostics.CLEARANCE_COOKIE, null, null);
+			configuration.commit();
+		}
+		SoyjakDiagnostics.event("session_reset", "cookies=cleared");
+		ClickableToast.show(R.string.soyjak_reset_session_done);
 	}
 
 	@Override
@@ -255,6 +297,31 @@ public class ChanFragment extends PreferenceFragment implements FragmentHandler.
 					});
 				}
 			}
+		}
+		if (SiteAccess.supports(chanName)) {
+			addButton(R.string.site_access_reset, R.string.site_access_reset_summary)
+					.setOnClickListener(p -> SiteAccessAction.reset(this, chanName));
+		}
+		if ("soyjak".equals(chanName)) {
+			if (SoyjakPostScenes.isSupported()) addSoyjakScenesPreference();
+			addButton(R.string.soyjak_full_reset, R.string.soyjak_reset_session_summary)
+					.setOnClickListener(p -> MotionDialogBuilder.standard(requireContext(), true)
+							.withPredictiveDismissal().setTitle(R.string.soyjak_full_reset)
+							.setMessage(R.string.soyjak_full_reset_warning)
+							.setNegativeButton(android.R.string.cancel, null)
+							.setPositiveButton(R.string.site_access_reset_confirm, (dialog, which) -> {
+								if (isResumed()) {
+									SiteAccessAction.invalidate(this, chanName);
+									resetSoyjakSession();
+								}
+							}).show());
+		}
+		if (chan.configuration instanceof FourchanChanConfiguration) {
+			addButton(R.string.fourchan_verify_email, R.string.fourchan_verify_email_summary)
+					.setOnClickListener(p -> ((FragmentHandler) requireActivity())
+							.pushFragment(BrowserFragment.forFourchanEmail()));
+			addButton(R.string.fourchan_diagnostics_title, 0)
+					.setOnClickListener(p -> FourchanDiagnostics.showReport(requireContext()));
 		}
 		if (chan.configuration instanceof ZchanChanConfiguration) {
 			addZchanIdentityPreferences((ZchanChanConfiguration) chan.configuration);
@@ -455,10 +522,70 @@ public class ChanFragment extends PreferenceFragment implements FragmentHandler.
 		}
 	}
 
+	private void addSoyjakScenesPreference() {
+		soyjakScenesPreference = new Preference.Runtime<Void>(requireContext(), null, null,
+				getText(R.string.soyjak_scenes_download_title), p -> {
+					SoyjakPostScenes.Snapshot snapshot = SoyjakPostScenes.getSnapshot(requireContext());
+					switch (snapshot.state) {
+						case DOWNLOADING:
+							return SoyjakPostScenesProgress.downloadedText(requireContext(), snapshot.downloadedBytes);
+						case INSTALLING: return getText(R.string.soyjak_scenes_installing);
+						case INSTALLED: return getText(R.string.soyjak_scenes_installed);
+						case FAILED: return getText(R.string.soyjak_scenes_failed);
+						default: return getText(R.string.soyjak_scenes_download_summary);
+					}
+				}) {
+			@Override
+			public CharSequence getTitle() {
+				return SoyjakPostScenes.hasPackageFiles(context) && !SoyjakPostScenes.isBusy()
+						? context.getText(R.string.soyjak_scenes_delete_title) : super.getTitle();
+			}
+
+			@Override
+			public void bindViewHolder(ViewHolder holder) {
+				super.bindViewHolder(holder);
+				holder.title.setText(getTitle());
+			}
+		};
+		addPreference(soyjakScenesPreference, false);
+		soyjakScenesPreference.setOnClickListener(p -> {
+			if (!Preferences.isChanEnabled("soyjak")) return;
+			if (SoyjakPostScenes.hasPackageFiles(requireContext()) && !SoyjakPostScenes.isBusy()) {
+				new MessageDialog.Builder(requireContext()).withPredictiveDismissal()
+						.setTitle(R.string.soyjak_scenes_delete_title)
+						.setMessage(R.string.soyjak_scenes_delete_message)
+						.setPositiveButton(R.string.delete, (dialog, which) -> {
+							boolean deleted = SoyjakPostScenes.delete(requireContext());
+							ClickableToast.show(deleted ? R.string.soyjak_scenes_deleted : R.string.soyjak_scenes_delete_failed);
+						})
+						.setNegativeButton(android.R.string.cancel, null)
+						.show();
+			} else {
+				SoyjakPostScenesProgress.showAndDownload(requireContext(), getChildFragmentManager());
+			}
+		});
+	}
+
+	@Override
+	public void onStart() {
+		super.onStart();
+		if (soyjakScenesPreference != null) {
+			SoyjakPostScenes.register(updateSoyjakScenes);
+			updateSoyjakScenes.run();
+		}
+	}
+
+	@Override
+	public void onStop() {
+		SoyjakPostScenes.unregister(updateSoyjakScenes);
+		super.onStop();
+	}
+
 	@Override
 	public void onDestroyView() {
 		super.onDestroyView();
 
+		soyjakScenesPreference = null;
 		captchaPassPreference = null;
 		userAuthorizationPreference = null;
 		pikabuAuthorizationPreference = null;
@@ -528,7 +655,7 @@ public class ChanFragment extends PreferenceFragment implements FragmentHandler.
 		@NonNull
 		@Override
 		public Dialog onCreateDialog(Bundle savedInstanceState) {
-			return MotionDialogBuilder.standard(requireContext())
+			return MotionDialogBuilder.standard(requireContext()).withPredictiveDismissal()
 					.setTitle(R.string.pikabu_sign_in)
 					.setMessage(R.string.pikabu_authorization_warning)
 					.setNegativeButton(android.R.string.cancel, null)
@@ -946,6 +1073,7 @@ public class ChanFragment extends PreferenceFragment implements FragmentHandler.
 
 			@Override
 			public void onPageStarted(WebView view, String url, Bitmap favicon) {
+			com.mishiranu.dashchan.util.NetworkActivityDiagnostics.event("event=webview_page_start source=forum_settings_webview", true);
 				Uri uri = Uri.parse(url);
 				updateDomain(uri);
 				updateSettingsPage(uri);
@@ -953,6 +1081,7 @@ public class ChanFragment extends PreferenceFragment implements FragmentHandler.
 
 			@Override
 			public void onPageFinished(WebView view, String url) {
+			com.mishiranu.dashchan.util.NetworkActivityDiagnostics.event("event=webview_page_finish source=forum_settings_webview", true);
 				Uri uri = Uri.parse(url);
 				updateDomain(uri);
 				updateSettingsPage(uri);
@@ -985,6 +1114,8 @@ public class ChanFragment extends PreferenceFragment implements FragmentHandler.
 		private static final String EXTRA_AUTHORIZATION_TYPE = "authorizationType";
 		private static final String EXTRA_AUTHORIZATION_DATA = "authorizationData";
 
+		private boolean backPending, cancelled;
+		private CheckAuthorizationViewModel viewModel;
 		public AuthorizationDialog() {}
 
 		public AuthorizationDialog(String chanName,
@@ -1001,6 +1132,12 @@ public class ChanFragment extends PreferenceFragment implements FragmentHandler.
 		@Override
 		public ProgressDialog onCreateDialog(Bundle savedInstanceState) {
 			ProgressDialog dialog = ProgressDialog.standard(requireContext(), null);
+			if (isCancelable()) com.mishiranu.dashchan.widget.PredictiveBackMotion.installDialogDismissal(dialog,
+					new com.mishiranu.dashchan.widget.PredictiveBackMotion.DialogDismissalListener() {
+						@Override public void onStarted() { backPending = true; }
+						@Override public void onCancelled() { backPending = false; deliverResult(); }
+						@Override public void onCommitted() { cancelResult(); }
+					});
 			dialog.setMessage(getString(R.string.loading__ellipsis));
 			return dialog;
 		}
@@ -1009,8 +1146,8 @@ public class ChanFragment extends PreferenceFragment implements FragmentHandler.
 		public void onCreate(Bundle savedInstanceState) {
 			super.onCreate(savedInstanceState);
 
-			CheckAuthorizationViewModel viewModel = new ViewModelProvider(this).get(CheckAuthorizationViewModel.class);
-			if (!viewModel.hasTaskOrValue()) {
+			viewModel = new ViewModelProvider(this).get(CheckAuthorizationViewModel.class);
+			if (!viewModel.hasTaskOrValue() && viewModel.pendingResult == null) {
 				Bundle args = requireArguments();
 				Chan chan = Chan.get(args.getString(EXTRA_CHAN_NAME));
 				CheckAuthorizationTask task = new CheckAuthorizationTask(viewModel, chan,
@@ -1020,8 +1157,27 @@ public class ChanFragment extends PreferenceFragment implements FragmentHandler.
 				viewModel.attach(task);
 			}
 			viewModel.observe(this, result -> {
-				dismiss();
-				ChanFragment chanFragment = (ChanFragment) getParentFragment();
+				if (!cancelled) { viewModel.pendingResult = result; deliverResult(); }
+			});
+		}
+
+		@Override public void onResume() { super.onResume(); deliverResult(); }
+		@Override public void onCancel(@NonNull android.content.DialogInterface dialog) {
+			cancelResult();
+			super.onCancel(dialog);
+		}
+		private void cancelResult() {
+			cancelled = true;
+			viewModel.pendingResult = null;
+			if (viewModel.getTask() != null) viewModel.getTask().cancel();
+		}
+		private void deliverResult() {
+			if (cancelled || backPending || !isResumed() || getDialog() == null || !getDialog().isShowing()
+					|| getParentFragmentManager().isStateSaved() || viewModel.pendingResult == null) return;
+			ErrorItem result = viewModel.pendingResult;
+			viewModel.pendingResult = null;
+			dismiss();
+			ChanFragment chanFragment = (ChanFragment) getParentFragment();
 				boolean pikabu = "pikabu".equals(requireArguments().getString(EXTRA_CHAN_NAME));
 				if (chanFragment != null && pikabu) chanFragment.updatePikabuAuthorizationPreferences();
 				if (result == CheckAuthorizationTask.SUCCESS) {
@@ -1044,11 +1200,12 @@ public class ChanFragment extends PreferenceFragment implements FragmentHandler.
 						preference.performClick();
 					}
 				}
-			});
 		}
 	}
 
-	public static class CheckAuthorizationViewModel extends TaskViewModel<CheckAuthorizationTask, ErrorItem> {}
+	public static class CheckAuthorizationViewModel extends TaskViewModel<CheckAuthorizationTask, ErrorItem> {
+		ErrorItem pendingResult;
+	}
 
 	private static class CheckAuthorizationTask extends HttpHolderTask<Void, ErrorItem> {
 		public static final ErrorItem SUCCESS = new ErrorItem("");

@@ -31,9 +31,29 @@ final class ExperimentalPreferenceDescriptors {
 				true, R.string.compact_dialogs, R.string.compact_dialogs_summary);
 	}
 
+	static Toggle pixel8Android17VideoFix() {
+		return new Toggle(Preferences.KEY_PIXEL_8_ANDROID_17_VIDEO_FIX, Preferences.DEFAULT_PIXEL_8_ANDROID_17_VIDEO_FIX,
+				true, R.string.pixel_8_android_17_video_fix, R.string.pixel_8_android_17_video_fix_summary);
+	}
+
 	static Toggle lenovoTb375fcBackFix() {
 		return new Toggle(Preferences.KEY_LENOVO_TB375FC_BACK_FIX, Preferences.DEFAULT_LENOVO_TB375FC_BACK_FIX,
 				true, R.string.lenovo_tb375fc_back_fix, R.string.lenovo_tb375fc_back_fix_summary);
+	}
+
+	static Toggle onePlusLe2101BackFix() {
+		return new Toggle(Preferences.KEY_ONEPLUS_LE2101_BACK_FIX, Preferences.DEFAULT_ONEPLUS_LE2101_BACK_FIX,
+				true, R.string.oneplus_le2101_back_fix, R.string.oneplus_le2101_back_fix_summary);
+	}
+
+	static Toggle adaptiveWatcher() {
+		return new Toggle(Preferences.KEY_ADAPTIVE_WATCHER, Preferences.DEFAULT_ADAPTIVE_WATCHER,
+				true, R.string.adaptive_watcher, R.string.adaptive_watcher_summary);
+	}
+
+	static Toggle cachedMediaGallery() {
+		return new Toggle(Preferences.KEY_CACHED_MEDIA_GALLERY, Preferences.DEFAULT_CACHED_MEDIA_GALLERY,
+				true, R.string.cached_media_gallery, R.string.cached_media_gallery_summary);
 	}
 
 	static Toggle playerPreviewSpeedTypography() {

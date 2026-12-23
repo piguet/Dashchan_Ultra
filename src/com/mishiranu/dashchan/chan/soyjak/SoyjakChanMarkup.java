@@ -3,14 +3,66 @@ package com.mishiranu.dashchan.chan.soyjak;
 import android.net.Uri;
 import android.util.Pair;
 import chan.content.ChanMarkup;
+import chan.text.CommentEditor;
+import chan.util.StringUtils;
+import java.util.regex.Pattern;
 
 public class SoyjakChanMarkup extends ChanMarkup {
+	private static final int SUPPORTED_TAGS = TAG_BOLD | TAG_ITALIC | TAG_UNDERLINE | TAG_STRIKE
+			| TAG_SPOILER | TAG_CODE;
+
 	public SoyjakChanMarkup() {
+		addTag("b", TAG_BOLD);
+		addTag("strong", TAG_BOLD);
+		addTag("i", TAG_ITALIC);
+		addTag("em", TAG_ITALIC);
+		addTag("u", TAG_UNDERLINE);
+		addTag("del", TAG_STRIKE);
+		addTag("strike", TAG_STRIKE);
 		addTag("span", "quote", TAG_QUOTE);
-		addTag("span", "quote2", TAG_QUOTE);
+		addColoredQuote("span", "quote2", 0xffd06b14);
+		addColoredQuote("span", "quote3", 0xff6577e6);
+		addColoredQuote("span", "heading", 0xffc62828);
+		addColoredQuote("span", "heading2", 0xff2456c6);
 		addTag("span", "spoiler", TAG_SPOILER);
 		addTag("s", TAG_SPOILER);
+		addTag("code", TAG_CODE);
 		addTag("pre", TAG_CODE);
+		addPreformatted("pre", true);
+	}
+
+	/**
+	 * The site appends its own " (OP)" marker after a quote to the thread starter.
+	 * Sloop draws the same marker as a LinkSuffixSpan, so remove only the site's
+	 * marker for the exact original post number and leave user text untouched.
+	 * The marker may be plain text or wrapped in a tag such as span/small/em.
+	 */
+	static String cleanComment(String comment, String originalPostNumber) {
+		if (StringUtils.isEmpty(comment) || StringUtils.isEmpty(originalPostNumber)) return comment;
+		String gap = "(?:[ \\t\\u00a0]|&nbsp;)*";
+		String quote = "((?:&gt;&gt;|>>)" + gap + Pattern.quote(originalPostNumber) + ")";
+		String marker = "(?:\\(OP\\)|<(span|small|em)(?:[ \\t]+[^<>\\r\\n]{0,96})?>"
+				+ gap + "\\(OP\\)" + gap + "</\\2>)";
+		comment = comment.replaceAll("(?i)" + quote + gap + marker + "(?=</a>)", "$1");
+		comment = comment.replaceAll("(?i)" + quote + "</a>" + gap + marker, "$1</a>");
+		return comment;
+	}
+
+	@Override
+	protected CommentEditor obtainCommentEditor(String boardName) {
+		CommentEditor editor = new CommentEditor();
+		editor.addTag(TAG_BOLD, "'''", "'''", CommentEditor.FLAG_ONE_LINE);
+		editor.addTag(TAG_ITALIC, "''", "''", CommentEditor.FLAG_ONE_LINE);
+		editor.addTag(TAG_UNDERLINE, "__", "__", CommentEditor.FLAG_ONE_LINE);
+		editor.addTag(TAG_STRIKE, "~~", "~~", CommentEditor.FLAG_ONE_LINE);
+		editor.addTag(TAG_SPOILER, "**", "**", CommentEditor.FLAG_ONE_LINE);
+		editor.addTag(TAG_CODE, "\n```\n", "\n```\n");
+		return editor;
+	}
+
+	@Override
+	protected boolean isTagSupported(String boardName, int tag) {
+		return (SUPPORTED_TAGS & tag) == tag;
 	}
 
 	@Override

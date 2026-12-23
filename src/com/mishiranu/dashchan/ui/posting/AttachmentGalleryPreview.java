@@ -3,17 +3,23 @@ package com.mishiranu.dashchan.ui.posting;
 import android.content.Context;
 import android.net.Uri;
 import android.os.Bundle;
+import chan.content.Chan;
 import chan.util.StringUtils;
+import com.mishiranu.dashchan.content.CachedMedia;
+import java.io.FileInputStream;
 import com.mishiranu.dashchan.C;
 import com.mishiranu.dashchan.content.Preferences;
 import com.mishiranu.dashchan.content.model.FileHolder;
 import com.mishiranu.dashchan.media.VideoPlayer;
+import com.mishiranu.dashchan.media.compression.CompressionSettings;
 import com.mishiranu.dashchan.ui.posting.photo.PhotoAttachmentOptions;
 import com.mishiranu.dashchan.util.GraphicsUtils;
 import com.mishiranu.dashchan.util.MimeTypes;
 import com.mishiranu.dashchan.util.NavigationUtils;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 
 /** Prepare just the tapped full-resolution item on a worker. Do not import a posting attachment here. */
 final class AttachmentGalleryPreview {
@@ -21,12 +27,48 @@ final class AttachmentGalleryPreview {
 			boolean metadata, int width, int height) {}
 
 	static String accessibleType(Context context, Uri uri) throws IOException {
-		String type = context.getContentResolver().getType(uri);
-		if (type == null) throw new IOException("Type unavailable");
-		// getType alone does not prove the current read grant is still present.
-		try (android.content.res.AssetFileDescriptor fd = context.getContentResolver().openAssetFileDescriptor(uri, "r")) {
-			if (fd == null) throw new IOException("Source unavailable");
+		if ("file".equals(uri.getScheme())) {
+			var media = CachedMedia.describeAttachment(uri);
+			if (media == null) throw new IOException("Cached media unavailable");
+			Chan chan = Chan.getFallback();
+			String mime = AttachmentGalleryMedia.cachedMime(media.getFileName(chan), media.isVideo(chan));
+			if (mime == null) throw new IOException("Unsupported cached media type");
+			return mime;
 		}
+		String type = context.getContentResolver().getType(uri);
+		try (InputStream input = context.getContentResolver().openInputStream(uri)) {
+			if (input == null) throw new IOException("Source unavailable");
+			if (type == null || type.startsWith("video/") || "application/octet-stream".equals(type)) {
+				byte[] header = new byte[128];
+				int size = 0;
+				while (size < header.length) {
+					int read = input.read(header, size, header.length - size);
+					if (read <= 0) break;
+					size += read;
+				}
+				String bytes = new String(header, 0, size, StandardCharsets.ISO_8859_1);
+				if (bytes.startsWith("RIFF") && bytes.startsWith("AVI ", 8)) return "video/x-msvideo";
+				if (bytes.startsWith("\u001a\u0045\u00df\u00a3")) {
+					return bytes.contains("webm") ? "video/webm" : "video/x-matroska";
+				}
+				if (bytes.startsWith("ftyp", 4) && size >= 12) {
+					return switch (bytes.substring(8, 12)) {
+						case "qt  " -> "video/quicktime";
+						case "avif", "avis" -> "image/avif";
+						case "heic", "heix", "hevc", "hevx" -> "image/heic";
+						case "mif1", "msf1" -> "image/heif";
+						case "M4A ", "M4B " -> "audio/mp4";
+						default -> "video/mp4";
+					};
+				}
+			}
+		}
+		if (type == null || "application/octet-stream".equals(type)) {
+			FileHolder holder = FileHolder.obtainForStreaming(uri);
+			String inferred = holder != null ? CompressionSettings.videoMime(holder.getName()) : null;
+			if (inferred != null) return inferred;
+		}
+		if (type == null) throw new IOException("Type unavailable");
 		return type;
 	}
 
@@ -42,8 +84,13 @@ final class AttachmentGalleryPreview {
 		if (name == null || name.isEmpty()) throw new IOException("No media name");
 		if (item.video() && (!PostingAttachmentsController.videoPreviewAllowed(true) ||
 				!VideoPlayer.loadLibraries(context).first || !NavigationUtils.isOpenableVideoPath(name))) throw new IOException("No internal video preview");
-		String hash = edit != null ? edit.getString("hash") : AttachmentGalleryStage.copy(context, session,
-				context.getContentResolver().openInputStream(item.uri()));
+		String hash;
+		if (edit != null) hash = edit.getString("hash");
+		else if ("file".equals(item.uri().getScheme())) {
+			File cached = CachedMedia.attachmentFile(item.uri());
+			if (cached == null) throw new IOException("Cached media unavailable");
+			hash = AttachmentGalleryStage.copy(context, session, new FileInputStream(cached));
+		} else hash = AttachmentGalleryStage.copy(context, session, context.getContentResolver().openInputStream(item.uri()));
 		File file = AttachmentGalleryStage.file(context, session, hash);
 		if (file == null) throw new IOException("Staged file unavailable");
 		PhotoAttachmentOptions options = null;

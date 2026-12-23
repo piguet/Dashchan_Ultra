@@ -21,6 +21,7 @@ import android.os.SystemClock;
 import android.util.Pair;
 import android.view.ContextThemeWrapper;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.Menu;
 import android.view.MenuInflater;
 import android.view.MenuItem;
@@ -44,18 +45,23 @@ import androidx.core.view.MenuProvider;
 import androidx.fragment.app.DialogFragment;
 import androidx.fragment.app.FragmentManager;
 import androidx.lifecycle.ViewModelProvider;
+import androidx.recyclerview.widget.GridLayoutManager;
+import androidx.recyclerview.widget.RecyclerView;
 import chan.content.Chan;
+import com.mishiranu.dashchan.content.storage.SoyjakPendingMediaStorage;
 import com.mishiranu.dashchan.util.NavigationUtils;
 import chan.util.CommonUtils;
 import chan.util.StringUtils;
 import com.mishiranu.dashchan.C;
 import com.mishiranu.dashchan.R;
 import com.mishiranu.dashchan.content.MainApplication;
+import com.mishiranu.dashchan.content.CachedMedia;
 import com.mishiranu.dashchan.content.Preferences;
 import com.mishiranu.dashchan.content.model.GalleryItem;
 import com.mishiranu.dashchan.content.service.DownloadService;
 import com.mishiranu.dashchan.graphics.GalleryBackgroundDrawable;
 import com.mishiranu.dashchan.ui.posting.photo.PhotoFileOptionsSheet;
+import com.mishiranu.dashchan.ui.posting.AttachmentGalleryScrubber;
 import com.mishiranu.dashchan.media.VideoDiagnostics;
 import com.mishiranu.dashchan.ui.FragmentHandler;
 import com.mishiranu.dashchan.ui.MainActivity;
@@ -68,6 +74,7 @@ import com.mishiranu.dashchan.util.ResourceUtils;
 import com.mishiranu.dashchan.util.InterfaceMotion;
 import com.mishiranu.dashchan.util.ViewUtils;
 import com.mishiranu.dashchan.widget.InsetsLayout;
+import com.mishiranu.dashchan.widget.SoyjakPendingMediaNotice;
 import com.mishiranu.dashchan.widget.ThemeEngine;
 import com.mishiranu.dashchan.widget.ViewFactory;
 import com.mishiranu.dashchan.widget.ClickableToast;
@@ -104,6 +111,7 @@ public class GalleryOverlay extends DialogFragment implements GalleryDialog.Call
 	private static final String EXTRA_ATTACHMENT_VIDEO_KEY = "attachmentVideoKey";
 	private static final String EXTRA_ATTACHMENT_IMAGE_KEY = "attachmentImageKey";
 	private static final String EXTRA_DRAFT_PHOTO = "draftPhoto";
+	private static final String EXTRA_SOYJAK_PENDING_IMAGE = "soyjakPendingImage";
 	private static final String EXTRA_CHAN_NAME = "chanName";
 	private static final String EXTRA_IMAGE_INDEX = "imageIndex";
 	private static final String EXTRA_THREAD_TITLE = "threadTitle";
@@ -134,7 +142,7 @@ public class GalleryOverlay extends DialogFragment implements GalleryDialog.Call
 	private static final String FILTER_VIDEO = "video";
 
 	private enum GallerySort {
-		POST_ORDER, NEWEST_FIRST, LARGEST_FIRST, SMALLEST_FIRST, HIGHEST_RESOLUTION
+		POST_ORDER, NEWEST_FIRST, LARGEST_FIRST, SMALLEST_FIRST, HIGHEST_RESOLUTION, OLDEST_FIRST
 	}
 
 	private List<GalleryItem> queuedGalleryItems;
@@ -158,6 +166,7 @@ public class GalleryOverlay extends DialogFragment implements GalleryDialog.Call
 	private Bundle restorationState;
 	private boolean restoreUnavailable;
 	private ListUnit listUnit;
+	private AttachmentGalleryScrubber cachedMediaScrubber;
 	private Bundle pendingDialogState;
 	private GalleryDialog initializedDialog;
 	private ViewTreeObserver restoreDrawObserver;
@@ -175,6 +184,13 @@ public class GalleryOverlay extends DialogFragment implements GalleryDialog.Call
 	private GalleryDialog predictiveBackDialog;
 	private com.mishiranu.dashchan.widget.PredictiveTransition photoBack;
 	private GalleryReturnTargets predictiveSources;
+
+	@Override public void onStillImageReady(GalleryItem item) {
+		if (predictiveSources == null || item == null || instance == null) return;
+		Uri uri = item.getFileUri(Chan.get(instance.chanName));
+		com.mishiranu.dashchan.widget.AttachmentView target = predictiveSources.resolve(uri != null ? uri.toString() : null);
+		if (target != null) target.refreshGroupedPreview();
+	}
 	private GalleryItem backGestureItem;
 	private int backGestureIndex;
 	private com.mishiranu.dashchan.widget.PhotoView backGesturePhoto;
@@ -346,6 +362,18 @@ public class GalleryOverlay extends DialogFragment implements GalleryDialog.Call
 		return overlay;
 	}
 
+	public static GalleryOverlay forSoyjakPendingImage(SoyjakPendingMediaStorage.LocalImage image, View thumbnail) {
+		GalleryOverlay overlay = new GalleryOverlay(Uri.fromFile(image.file()), image.fileName(),
+				null, null, 0, null, thumbnail, NavigatePostMode.DISABLED, false, null);
+		overlay.requireArguments().putString(EXTRA_SOYJAK_PENDING_IMAGE, image.hash());
+		return overlay;
+	}
+
+	@Override
+	public boolean isSoyjakPendingImage() {
+		return requireArguments().containsKey(EXTRA_SOYJAK_PENDING_IMAGE);
+	}
+
 	private boolean isDraftPhoto() {
 		return requireArguments().getBoolean(EXTRA_DRAFT_PHOTO);
 	}
@@ -424,6 +452,7 @@ public class GalleryOverlay extends DialogFragment implements GalleryDialog.Call
 		super.onCreate(savedInstanceState);
 		com.mishiranu.dashchan.util.CrashReports.record(com.mishiranu.dashchan.util.CrashReports.Event.GALLERY_OPEN);
 		galleryState = new ViewModelProvider(this).get(GalleryStateViewModel.class);
+		galleryState.retainSoyjakImage(requireArguments().getString(EXTRA_SOYJAK_PENDING_IMAGE));
 		viewportState = new ViewModelProvider(requireActivity()).get(GalleryViewportViewModel.class);
 		if (savedInstanceState != null) {
 			restorationState = new Bundle(savedInstanceState);
@@ -514,6 +543,10 @@ public class GalleryOverlay extends DialogFragment implements GalleryDialog.Call
 
 	@Override
 	public void onDestroyView() {
+		if (cachedMediaScrubber != null) {
+			cachedMediaScrubber.dispose();
+			cachedMediaScrubber = null;
+		}
 		if (draftPhotoOptions != null) {
 			draftPhotoOptions.detach();
 			draftPhotoOptions = null;
@@ -602,6 +635,10 @@ public class GalleryOverlay extends DialogFragment implements GalleryDialog.Call
 			// Android may have restored the menu before the gallery units existed.
 			// Rebuild it now that all callbacks can use the new window's state.
 			dialog.invalidateOptionsMenu();
+			if (isSoyjakPendingImage() && !galleryState.soyjakPendingStatusShown && rootView != null) {
+				galleryState.soyjakPendingStatusShown = true;
+				SoyjakPendingMediaNotice.show(rootView);
+			}
 		}
 		if (dialog != null && hiddenForPictureInPicture) {
 			dialog.hide();
@@ -691,7 +728,12 @@ public class GalleryOverlay extends DialogFragment implements GalleryDialog.Call
 		if (rootView == null) {
 			Context context = ThemeEngine.attach(new ContextThemeWrapper
 					(MainApplication.getInstance().getLocalizedContext(), R.style.Theme_Gallery));
-			rootView = new InsetsLayout(context);
+			rootView = new InsetsLayout(context) {
+				@Override public boolean dispatchTouchEvent(MotionEvent event) {
+					return cachedMediaScrubber != null && cachedMediaScrubber.dispatchHostTouchEvent(event)
+							|| super.dispatchTouchEvent(event);
+				}
+			};
 			rootView.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
 				@Override
 				public void onViewAttachedToWindow(View v) {
@@ -714,6 +756,7 @@ public class GalleryOverlay extends DialogFragment implements GalleryDialog.Call
 				if (pagerUnit != null) {
 					pagerUnit.onApplyWindowInsets(insets);
 				}
+				updateCachedMediaScrubber();
 			});
 			rootView.setLayoutParams(new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
 					ViewGroup.LayoutParams.MATCH_PARENT));
@@ -834,6 +877,13 @@ public class GalleryOverlay extends DialogFragment implements GalleryDialog.Call
 				rootView.addView(pagerUnit.getView(), InsetsLayout.LayoutParams.MATCH_PARENT,
 						InsetsLayout.LayoutParams.MATCH_PARENT);
 				pagerUnit.addAndInitViews(rootView, imagePosition);
+				if (isCachedMediaGallery()) {
+					RecyclerView grid = listUnit.getRecyclerView();
+					cachedMediaScrubber = new AttachmentGalleryScrubber(rootView, grid,
+							(GridLayoutManager) grid.getLayoutManager(), ThemeEngine.getTheme(rootView.getContext()),
+							position -> position < instance.galleryItems.size()
+									? cachedMediaDate(instance.galleryItems.get(position)) : 0L, listUnit::beginUserGridScroll);
+				}
 			}
 			newImagePosition = imagePosition;
 		}
@@ -1163,16 +1213,34 @@ public class GalleryOverlay extends DialogFragment implements GalleryDialog.Call
 		if (owner instanceof PredictivePhotoPresentation) return "predictive";
 		return "other";
 	}
+	private boolean backGestureFromLeft;
 	private String startPredictiveBackPreview(boolean fromLeft) {
 		if (listUnit != null) listUnit.cancelPendingGridOpen();
 		if (photoBack != null && photoBack.isCommitting()) return "skip_media_committing";
 		if (predictiveBackMotion.isCommitting()) return "skip_window_committing";
+		if (photoBack != null && fromLeft == backGestureFromLeft && !galleryBackGestureStarted && !galleryBackGestureAborted
+				&& isCurrentPhotoBackRoute(predictiveBackDialog, backGestureItem, backGestureIndex,
+						backGestureWindow, backGestureFullscreen)
+				&& photoBack.resumeCancelledGesture()) {
+			galleryBackGestureStarted = true;
+			return "resumed_media_recovery";
+		}
+		GalleryDialog recovering = predictiveBackDialog;
+		if (galleryMode && backGestureGrid && galleryWindow == backGestureWindow && videoFullscreen == backGestureFullscreen
+				&& !galleryBackGestureStarted && !galleryBackGestureAborted && recovering != null && recovering == getDialog()
+				&& recovering.isShowing() && recovering.getWindow() != null && !recovering.hasLocalBackAction()
+				&& InterfaceMotion.isPredictiveBackEnabled() && !hiddenForPictureInPicture && showcaseDestroy == null
+				&& predictiveBackMotion.resumeCancelledGesture(recovering.getWindow().getDecorView(), fromLeft ? 1f : -1f)) {
+			galleryBackGestureStarted = true;
+			return "resumed_grid_recovery";
+		}
 		resetPredictiveBackView(false);
 		if (!galleryMode && pagerUnit != null && InterfaceMotion.isPredictiveBackEnabled()
 				&& pagerUnit.finishPendingPageSelection() && VideoDiagnostics.isExtendedRecording()) {
 			VideoDiagnostics.recordUi("predictive_gallery page_settled_before_preview index=" + pagerUnit.getCurrentIndex());
 		}
 		galleryBackGestureStarted = true;
+		backGestureFromLeft = fromLeft;
 		galleryBackGestureAborted = false;
 		backGestureLocalAction = getDialog() != null && getDialog().hasLocalBackAction();
 		backGestureLocalKind = getDialog() != null ? getDialog().localBackAction() : 0;
@@ -1213,14 +1281,17 @@ public class GalleryOverlay extends DialogFragment implements GalleryDialog.Call
 					? EXTRA_ATTACHMENT_VIDEO_KEY : EXTRA_ATTACHMENT_IMAGE_KEY);
 			AttachmentGalleryOrigin attachmentOrigin = getAttachmentGalleryOrigin(attachmentKey);
 			boolean returnToGrid = galleryWindow && !videoFullscreen;
-			android.graphics.Bitmap grid = returnToGrid && listUnit != null ? listUnit.getPredictiveGridScene() : null;
+			android.graphics.Bitmap grid = returnToGrid && listUnit != null ? listUnit.getPredictiveGridSceneForReturn(item) : null;
+			String gridReason = returnToGrid && listUnit != null ? listUnit.getPredictiveGridFailure() : "not_requested";
 			PredictivePhotoPresentation.Target target = null;
+			String targetReason = returnToGrid ? "grid_snapshot_unavailable" : "origin_not_found";
 			android.graphics.Rect gridBounds = null;
 			if (returnToGrid && grid != null) {
 				gridBounds = new android.graphics.Rect();
 				if (!listUnit.getPredictiveGridBounds(rootView, gridBounds)) { grid = null; gridBounds = null; }
 				target = listUnit.getPredictiveGridTarget(item, photo);
-				if (target != null && !target.valid(photo)) target = null;
+				targetReason = target != null ? target.unavailableReason(photo) : "thumbnail_not_found";
+				if (targetReason != null) target = null;
 				// A PhotoView-local background cannot cover viewport pixels outside that View.
 				// Use the full-root fade-through instead of a thumbnail morph with a clipped grid.
 				int[] rootLocation = new int[2], photoLocation = new int[2];
@@ -1228,7 +1299,10 @@ public class GalleryOverlay extends DialogFragment implements GalleryDialog.Call
 				android.graphics.Rect photoBounds = new android.graphics.Rect(photoLocation[0] - rootLocation[0],
 						photoLocation[1] - rootLocation[1], photoLocation[0] - rootLocation[0] + photo.getWidth(),
 						photoLocation[1] - rootLocation[1] + photo.getHeight());
-				if (gridBounds == null || !photoBounds.contains(gridBounds)) target = null;
+				if (gridBounds == null || !photoBounds.contains(gridBounds)) {
+					target = null;
+					targetReason = "grid_outside_media_bounds";
+				}
 			} else if (!returnToGrid) {
 				Uri resource = item != null ? item.getFileUri(Chan.get(instance.chanName)) : null;
 				com.mishiranu.dashchan.widget.AttachmentView source = predictiveSources != null
@@ -1253,6 +1327,7 @@ public class GalleryOverlay extends DialogFragment implements GalleryDialog.Call
 							+ " result=" + (unavailable == null ? "ready" : unavailable));
 				}
 				if (unavailable != null) target = null;
+				targetReason = unavailable;
 			}
 			android.graphics.Bitmap expectedGrid = grid;
 			boolean expectedWindow = galleryWindow;
@@ -1270,6 +1345,13 @@ public class GalleryOverlay extends DialogFragment implements GalleryDialog.Call
 							&& pagerUnit.isPredictiveMediaCurrent(photo, item, video)
 							&& (expectedGrid == null || listUnit != null && listUnit.getPredictiveGridScene() == expectedGrid),
 							surface, pagerUnit.getPredictiveMediaControls(), item);
+			presentation.setReturnToGrid(returnToGrid);
+			if (VideoDiagnostics.isExtendedRecording()) {
+				VideoDiagnostics.recordUi("predictive_gallery media_geometry " + photo.getGestureDiagnosticState()
+						+ " target=" + (target != null) + " grid=" + gridReason
+						+ " gridSnapshot=" + (grid != null) + " returnToGrid=" + returnToGrid
+						+ " targetReason=" + (targetReason != null ? targetReason : "ready"));
+			}
 			if (openingFrame != null) presentation.startFromOpening(openingFrame);
 			presentation.setRestoredCallback(() -> {
 				if (videoItem && pagerUnit != null) pagerUnit.endPredictiveVideoBack();
@@ -1299,8 +1381,11 @@ public class GalleryOverlay extends DialogFragment implements GalleryDialog.Call
 	private String predictiveMediaUnavailableReason() {
 		com.mishiranu.dashchan.widget.PhotoView current = pagerUnit != null ? pagerUnit.getMotionMediaPhotoView() : null;
 		if (current == null) return "skip_media_unavailable";
-		if (current.isZoomed()) return "skip_media_zoomed";
-		if (!current.isPredictiveMediaAtRest()) return "skip_media_moving";
+		if (!current.isPredictiveMediaAtRest()) {
+			if (VideoDiagnostics.isExtendedRecording()) VideoDiagnostics.recordUi(
+					"predictive_gallery media_moving " + current.getGestureDiagnosticState());
+			return "skip_media_moving";
+		}
 		if (current.getWidth() <= 0 || current.getHeight() <= 0) return "skip_media_unmeasured";
 		return "skip_media_owned";
 	}
@@ -1320,7 +1405,8 @@ public class GalleryOverlay extends DialogFragment implements GalleryDialog.Call
 		galleryBackGestureStarted = false;
 		galleryBackGestureAborted = false;
 		backGestureShowcase = null;
-		predictiveBackMotion.cancel(); predictiveBackDialog = null;
+		predictiveBackMotion.cancel();
+		if ((photoBack == null || !photoBack.isTracking()) && !predictiveBackMotion.isBusy()) predictiveBackDialog = null;
 		if (photoBack != null) photoBack.cancel();
 	}
 
@@ -1505,7 +1591,7 @@ public class GalleryOverlay extends DialogFragment implements GalleryDialog.Call
 		for (int i = 0; i < menu.size(); i++) {
 			menu.getItem(i).setVisible(false);
 		}
-		if (!isGalleryMenuReady()) {
+		if (!isGalleryMenuReady() || isSoyjakPendingImage()) {
 			return;
 		}
 		if (isDraftPhoto()) {
@@ -1552,7 +1638,7 @@ public class GalleryOverlay extends DialogFragment implements GalleryDialog.Call
 			return true;
 		}
 		// Ignore stale menu actions during creation/teardown or in an empty gallery.
-		if (!isGalleryMenuReady()) {
+		if (!isGalleryMenuReady() || isSoyjakPendingImage()) {
 			return false;
 		}
 		if (item.getItemId() == R.id.menu_draft_photo_options && isDraftPhoto()) {
@@ -1700,6 +1786,25 @@ public class GalleryOverlay extends DialogFragment implements GalleryDialog.Call
 
 	private static final int GALLERY_TRANSITION_DURATION = 150;
 
+	private boolean isCachedMediaGallery() {
+		return Preferences.isCachedMediaGalleryEnabled() && allGalleryItems != null && !allGalleryItems.isEmpty()
+				&& CachedMedia.isCachedThumbnail(allGalleryItems.get(0).getThumbnailUri(Chan.get(getChanName())));
+	}
+
+	private long cachedMediaDate(GalleryItem item) {
+		return CachedMedia.lastAccessSeconds(item.getThumbnailUri(Chan.get(getChanName())));
+	}
+
+	private void updateCachedMediaScrubber() {
+		if (cachedMediaScrubber != null && listUnit != null) {
+			RecyclerView grid = listUnit.getRecyclerView();
+			ViewGroup.MarginLayoutParams params = (ViewGroup.MarginLayoutParams) grid.getLayoutParams();
+			cachedMediaScrubber.setRightInset(params.rightMargin);
+			cachedMediaScrubber.geometry(galleryMode && (gallerySort == GallerySort.POST_ORDER
+					|| gallerySort == GallerySort.OLDEST_FIRST), grid.getPaddingTop(), grid.getPaddingBottom());
+		}
+	}
+
 	private void switchMode(boolean galleryMode, boolean animated) {
 		resetPredictiveBackView(false);
 		instance.logNavigation("mode_change fromGrid=" + this.galleryMode + " toGrid=" + galleryMode
@@ -1713,6 +1818,7 @@ public class GalleryOverlay extends DialogFragment implements GalleryDialog.Call
 		}
 		modifySystemUiVisibility(GalleryInstance.Flags.LOCKED_GRID, galleryMode);
 		this.galleryMode = galleryMode;
+		updateCachedMediaScrubber();
 		if (galleryMode) {
 			new CornerAnimator(0xa0, 0xc0);
 		} else {
@@ -1855,6 +1961,10 @@ public class GalleryOverlay extends DialogFragment implements GalleryDialog.Call
 			if (position < 0) position = 0;
 		}
 		listUnit.onGalleryItemsChanged();
+		if (cachedMediaScrubber != null) {
+			cachedMediaScrubber.reset();
+			updateCachedMediaScrubber();
+		}
 		pagerUnit.onGalleryItemsChanged(position);
 		if (galleryMode) {
 			if (gridPosition < 0) gridPosition = position;
@@ -1888,6 +1998,10 @@ public class GalleryOverlay extends DialogFragment implements GalleryDialog.Call
 				Collections.reverse(galleryItems);
 				break;
 			}
+			case OLDEST_FIRST: {
+				galleryItems.sort(java.util.Comparator.comparingLong(this::cachedMediaDate));
+				break;
+			}
 			case LARGEST_FIRST: {
 				galleryItems.sort((left, right) -> compareKnownValues(left.size, right.size, true));
 				break;
@@ -1917,7 +2031,7 @@ public class GalleryOverlay extends DialogFragment implements GalleryDialog.Call
 		CharSequence subtitle = count == total ? getResources()
 				.getQuantityString(R.plurals.number_files__format, count, count)
 				: getString(R.string.gallery_filtered_count__format, count, total);
-		getDialog().setTitleSubtitle(getString(R.string.gallery), subtitle);
+		getDialog().setTitleSubtitle(getString(isCachedMediaGallery() ? R.string.cached_media : R.string.gallery), subtitle);
 		titleSubtitle = null;
 	}
 
@@ -1974,10 +2088,14 @@ public class GalleryOverlay extends DialogFragment implements GalleryDialog.Call
 		container.addView(createGalleryFilterSection(context, R.string.sorting, verticalPadding));
 		RadioGroup sortGroup = new RadioGroup(context);
 		Map<Integer, GallerySort> sortValues = new LinkedHashMap<>();
-		int[] sortTitles = {R.string.gallery_sort_post_order, R.string.gallery_sort_newest_first,
-				R.string.gallery_sort_largest_first, R.string.gallery_sort_smallest_first,
-				R.string.gallery_sort_highest_resolution};
-		GallerySort[] sorts = GallerySort.values();
+		boolean cache = isCachedMediaGallery();
+		int[] sortTitles = cache ? new int[] {R.string.gallery_sort_newest_first, R.string.cached_media_oldest_first}
+				: new int[] {R.string.gallery_sort_post_order, R.string.gallery_sort_newest_first,
+						R.string.gallery_sort_largest_first, R.string.gallery_sort_smallest_first,
+						R.string.gallery_sort_highest_resolution};
+		GallerySort[] sorts = cache ? new GallerySort[] {GallerySort.POST_ORDER, GallerySort.OLDEST_FIRST}
+				: new GallerySort[] {GallerySort.POST_ORDER, GallerySort.NEWEST_FIRST, GallerySort.LARGEST_FIRST,
+						GallerySort.SMALLEST_FIRST, GallerySort.HIGHEST_RESOLUTION};
 		for (int i = 0; i < sorts.length; i++) {
 			RadioButton radioButton = createGalleryFilterRadio(context, getString(sortTitles[i]));
 			sortValues.put(radioButton.getId(), sorts[i]);
@@ -2113,7 +2231,7 @@ public class GalleryOverlay extends DialogFragment implements GalleryDialog.Call
 
 	@Override
 	public void navigateGalleryOrFinish(boolean enableGalleryMode) {
-		if (enableGalleryMode && !galleryWindow) {
+		if (enableGalleryMode && !galleryWindow && !isSoyjakPendingImage()) {
 			galleryWindow = true;
 		}
 		if (!returnToGallery()) {

@@ -815,6 +815,48 @@
 			"name": "3.2.100",
 			"date": "08.12.2026",
 			"changelog": true
+		},
+		{
+			"code": 11810,
+			"name": "3.2.101",
+			"date": "10.12.2026",
+			"changelog": true
+		},
+		{
+			"code": 11820,
+			"name": "3.2.102",
+			"date": "10.12.2026",
+			"changelog": true
+		},
+		{
+			"code": 11830,
+			"name": "3.2.103",
+			"date": "15.12.2026",
+			"changelog": true
+		},
+		{
+			"code": 11840,
+			"name": "3.2.104",
+			"date": "17.12.2026",
+			"changelog": true
+		},
+		{
+			"code": 11850,
+			"name": "3.2.105",
+			"date": "18.12.2026",
+			"changelog": true
+		},
+		{
+			"code": 11860,
+			"name": "3.2.106",
+			"date": "18.12.2026",
+			"changelog": true
+		},
+		{
+			"code": 11870,
+			"name": "3.2.107",
+			"date": "22.12.2026",
+			"changelog": true
 		}
 	]
 }

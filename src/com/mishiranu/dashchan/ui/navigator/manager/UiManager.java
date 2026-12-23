@@ -31,6 +31,7 @@ import java.lang.ref.WeakReference;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Iterator;
+import java.util.List;
 import java.util.function.Supplier;
 
 public class UiManager {
@@ -120,6 +121,10 @@ public class UiManager {
 	}
 
 	public interface PostsProvider extends Iterable<PostItem> {
+		default List<AttachmentItem> attachmentsFor(PostItem item) {
+			return item.getAttachmentItems();
+		}
+
 		PostItem findPostItem(PostNumber postNumber);
 		default ContextSource.Seed getContextSeed(ContextGraph.Key target) { return null; }
 		default ContextSource.Snapshot getContextSnapshot() { return null; }
@@ -193,6 +198,10 @@ public class UiManager {
 	}
 
 	public static class ConfigurationSet {
+		public List<AttachmentItem> attachmentsFor(PostItem item) {
+			return postsProvider != null ? postsProvider.attachmentsFor(item) : item.getAttachmentItems();
+		}
+
 		public final String chanName;
 		public final Replyable replyable;
 		public final PostsProvider postsProvider;
@@ -212,6 +221,8 @@ public class UiManager {
 		public boolean showTranslatedComments;
 		public String translationKey;
 		public boolean contextCacheOnly;
+		private java.util.function.BooleanSupplier attachmentNetworkActive;
+		private final java.util.HashMap<String, ConfigurationSet> sourceConfigurations = new java.util.HashMap<>();
 		public java.util.function.Consumer<PostItem> contextSelect;
 		// Only the full thread page supplies its toolbar title. Do not copy this into previews.
 		public Supplier<String> openedThreadTitle;
@@ -249,8 +260,35 @@ public class UiManager {
 					.copyDisplayStateFrom(this);
 		}
 
+		public ConfigurationSet forChan(String sourceChan) {
+			if (java.util.Objects.equals(chanName, sourceChan)) return this;
+			// Hold source configurations for the lifetime of the adapter. View holders retain them weakly.
+			return sourceConfigurations.computeIfAbsent(sourceChan, name -> new ConfigurationSet(name, replyable, postsProvider, postStateProvider,
+					galleryProvider, fragmentManager, stackInstance, linkListener, clickCallback,
+					mayCollapse, isDialog, allowMyMarkEdit, allowHiding, allowGoToPost, repliesToPost))
+					.copyDisplayStateFrom(this);
+		}
+
+		public void setAttachmentNetworkActive(java.util.function.BooleanSupplier active) {
+			attachmentNetworkActive = active;
+		}
+
+		public boolean hasActiveAttachmentPreviews() {
+			return attachmentNetworkActive != null && attachmentNetworkActive.getAsBoolean();
+		}
+
+		public boolean isAttachmentCacheOnly() {
+			return attachmentNetworkActive != null ? !attachmentNetworkActive.getAsBoolean() : contextCacheOnly;
+		}
+
+		void restrictToLocalContext() {
+			contextCacheOnly = true;
+			attachmentNetworkActive = null;
+		}
+
 		ConfigurationSet copyDisplayStateFrom(ConfigurationSet source) {
 			contextCacheOnly = source.contextCacheOnly;
+			attachmentNetworkActive = source.attachmentNetworkActive;
 			contextSelect = source.contextSelect;
 			showTranslatedComments = source.showTranslatedComments;
 			translationKey = source.translationKey;

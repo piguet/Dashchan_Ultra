@@ -9,8 +9,10 @@ import androidx.annotation.NonNull;
 import chan.content.Chan;
 import chan.content.ChanManager;
 import com.mishiranu.dashchan.R;
+import com.mishiranu.dashchan.chan.fourchan.FourchanChanConfiguration;
 import com.mishiranu.dashchan.content.Preferences;
 import com.mishiranu.dashchan.ui.FragmentHandler;
+import com.mishiranu.dashchan.ui.SoyjakPostScenesNotice;
 import com.mishiranu.dashchan.ui.preference.core.CheckPreference;
 import com.mishiranu.dashchan.ui.preference.core.Preference;
 import com.mishiranu.dashchan.ui.preference.core.PreferenceFragment;
@@ -67,6 +69,7 @@ public class ChansFragment extends PreferenceFragment implements FragmentHandler
 		addChanPreference(chans.remove("soyjak"));
 		addChanPreference(chans.remove("ejchan"));
 		addChanPreference(chans.remove("apachan"));
+		addChanPreference(chans.remove("alphachan"));
 		addChanPreference(chans.remove("arhivach"));
 		addChanPreference(chans.remove("pikabu"));
 		addChanPreference(chans.remove("d3ru"));
@@ -94,9 +97,10 @@ public class ChansFragment extends PreferenceFragment implements FragmentHandler
 				: "d3ru".equals(chan.name) ? R.string.forum_d3 : 0;
 		CharSequence title = titleResId != 0 ? getString(titleResId) : chan.configuration.getTitle();
 		CharSequence summary = onechanCa ? getString(R.string.onechan_ca_summary)
-				: "soyjak".equals(chan.name) ? getString(R.string.experimental_read_only)
-				: "fourchan".equals(chan.name) || "arhivach".equals(chan.name)
-				|| "d3ru".equals(chan.name)
+				: "soyjak".equals(chan.name) ? getString(R.string.soyjak_experimental_summary)
+				: chan.configuration instanceof FourchanChanConfiguration fourchan
+				? getString(fourchan.isNativeRepliesEnabled() ? R.string.fourchan_native_replies : R.string.read_only)
+				: "arhivach".equals(chan.name) || "d3ru".equals(chan.name)
 				? getString(R.string.read_only) : null;
 		addForumPreference(chan.name, title, summary, () -> ((FragmentHandler) requireActivity())
 				.pushFragment(new ChanFragment(chan.name)));
@@ -115,6 +119,18 @@ public class ChansFragment extends PreferenceFragment implements FragmentHandler
 			Runnable onOpen) {
 		ForumPreference preference = new ForumPreference(requireContext(), key, defaultValue, title, summary);
 		addPreference(preference, true);
+		if (Preferences.getChanEnabledKey("soyjak").equals(key)) {
+			preference.setOnAfterChangeListener(p -> {
+				View view = getView();
+				if (p.getValue() && view != null) {
+					view.post(() -> {
+						if (getView() == view && isResumed()) {
+							SoyjakPostScenesNotice.maybeShow(requireContext(), getParentFragmentManager(), true);
+						}
+					});
+				}
+			});
+		}
 		preference.setOnClickListener(p -> {
 			if (p.getValue()) {
 				onOpen.run();

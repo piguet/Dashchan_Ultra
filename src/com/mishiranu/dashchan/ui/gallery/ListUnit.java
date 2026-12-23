@@ -102,11 +102,7 @@ public class ListUnit implements ActionMode.Callback {
 			@Override
 			public void onScrollStateChanged(@NonNull RecyclerView view, int newState) {
 				if (newState == RecyclerView.SCROLL_STATE_DRAGGING) {
-					cancelPendingGridOpen();
-					// A user's scroll takes priority over a previous navigation request.
-					pendingListPosition = null;
-					pendingReturnItem = null;
-					pendingViewport = null;
+					beginUserGridScroll();
 				}
 				logPosition("scroll_state=" + newState);
 			}
@@ -190,6 +186,14 @@ public class ListUnit implements ActionMode.Callback {
 		return recyclerView;
 	}
 
+	void beginUserGridScroll() {
+		// Both a drag of the grid and the date scrubber take precedence over a stale restoration anchor.
+		cancelPendingGridOpen();
+		pendingListPosition = null;
+		pendingReturnItem = null;
+		pendingViewport = null;
+	}
+
 	private GridAdapter getAdapter() {
 		return (GridAdapter) recyclerView.getAdapter();
 	}
@@ -264,8 +268,20 @@ public class ListUnit implements ActionMode.Callback {
 	private android.graphics.Bitmap predictiveGrid;
 	private int predictiveGridWidth, predictiveGridHeight, predictiveGridDirection;
 	private int predictiveGridColumns;
-	private int predictiveGridFirstPosition, predictiveGridFirstTop;
-	private Object predictiveGridTheme, predictiveGridInsets;
+	private int predictiveGridFirstPosition, predictiveGridFirstTop, predictiveGridLastPosition;
+	private Object predictiveGridTheme;
+	private GridInsets predictiveGridInsets;
+	private record GridInsets(android.graphics.Insets stable, android.view.DisplayCutout cutout,
+			int left, int top, int right, int bottom) {}
+
+	private GridInsets getGridInsets() {
+		android.view.WindowInsets insets = recyclerView.getRootWindowInsets();
+		android.graphics.Insets stable = insets != null ? insets.getInsetsIgnoringVisibility(
+				android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.displayCutout()) : null;
+		return new GridInsets(stable, insets != null ? insets.getDisplayCutout() : null,
+				recyclerView.getPaddingLeft(), recyclerView.getPaddingTop(),
+				recyclerView.getPaddingRight(), recyclerView.getPaddingBottom());
+	}
 	private final java.util.IdentityHashMap<GalleryItem, Boolean> predictiveGridItems = new java.util.IdentityHashMap<>();
 	private PredictiveGridGeometry predictiveGridGeometry;
 	private String predictiveGridClearReason = "not_captured";
@@ -307,10 +323,11 @@ public class ListUnit implements ActionMode.Callback {
 		GridLayoutManager manager = (GridLayoutManager) recyclerView.getLayoutManager();
 		predictiveGridColumns = manager.getSpanCount();
 		predictiveGridFirstPosition = manager.findFirstVisibleItemPosition();
+		predictiveGridLastPosition = manager.findLastVisibleItemPosition();
 		View first = manager.findViewByPosition(predictiveGridFirstPosition);
 		predictiveGridFirstTop = first != null ? manager.getDecoratedTop(first) : 0;
 		predictiveGridTheme = com.mishiranu.dashchan.widget.ThemeEngine.getTheme(recyclerView.getContext());
-		predictiveGridInsets = recyclerView.getRootWindowInsets();
+		predictiveGridInsets = getGridInsets();
 		for (int i = 0; i < recyclerView.getChildCount(); i++) {
 			View child = recyclerView.getChildAt(i);
 			if (child.getTop() < recyclerView.getPaddingTop() || child.getBottom() > recyclerView.getHeight() - recyclerView.getPaddingBottom()) continue;
@@ -337,7 +354,7 @@ public class ListUnit implements ActionMode.Callback {
 		if (firstPosition != predictiveGridFirstPosition
 				|| (first != null ? manager.getDecoratedTop(first) : 0) != predictiveGridFirstTop) return "viewport_changed";
 		if (com.mishiranu.dashchan.widget.ThemeEngine.getTheme(recyclerView.getContext()) != predictiveGridTheme) return "theme_changed";
-		if (!java.util.Objects.equals(recyclerView.getRootWindowInsets(), predictiveGridInsets)) return "insets_changed";
+		if (!getGridInsets().equals(predictiveGridInsets)) return "insets_changed";
 		if (predictiveGridGeometry == null || !predictiveGridGeometry.valid()) return "geometry_changed";
 		return null;
 	}
@@ -352,6 +369,20 @@ public class ListUnit implements ActionMode.Callback {
 		}
 		predictiveGridFailure = "ready";
 		return predictiveGrid;
+	}
+	android.graphics.Bitmap getPredictiveGridSceneForReturn(GalleryItem item) {
+		android.graphics.Bitmap scene = getPredictiveGridScene();
+		if (scene != null && Preferences.isScrollGalleryToCurrentFile()) {
+			int position = instance.galleryItems.indexOf(item);
+			boolean unchanged = item == openedFromGridItem && openedGridWidth == predictiveGridWidth
+					&& openedGridHeight == predictiveGridHeight;
+			if (GalleryGridReturnPolicy.shouldReveal(position, predictiveGridFirstPosition,
+					predictiveGridLastPosition, unchanged)) {
+				predictiveGridFailure = "return_viewport_will_change";
+				return null;
+			}
+		}
+		return scene;
 	}
 	android.graphics.Bitmap getPredictiveGrid(GalleryItem item) {
 		if (getPredictiveGridScene() == null) return null;

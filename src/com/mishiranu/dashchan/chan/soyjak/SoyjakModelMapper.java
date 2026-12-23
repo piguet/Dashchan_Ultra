@@ -65,37 +65,47 @@ final class SoyjakModelMapper {
 			throw new JSONException("Post does not belong to the requested thread");
 		}
 		String email = value.optString("email");
+		String comment = SoyjakChanMarkup.cleanComment(value.optString("com"), threadNumber);
 		Post post = new Post().setPostNumber(number).setThreadNumber(threadNumber)
 				.setParentPostNumber(original ? null : threadNumber)
 				.setTimestamp(value.optLong("time") * 1000L)
 				.setName(StringUtils.clearHtml(value.optString("name")).trim())
 				.setSubject(StringUtils.clearHtml(value.optString("sub")).trim())
-				.setComment(StringUtils.linkify(value.optString("com")))
+				.setComment(StringUtils.linkify(comment))
 				.setIdentifier(value.optString("id")).setTripcode(value.optString("trip"))
 				.setCapcode(value.optString("capcode")).setSage("sage".equalsIgnoreCase(email))
 				.setEmail("sage".equalsIgnoreCase(email) ? null : email)
 				.setSticky(flag(value, "sticky")).setClosed(flag(value, "locked") || flag(value, "closed"))
 				.setCyclical(flag(value, "cyclical"));
 		ArrayList<FileAttachment> attachments = new ArrayList<>();
-		addAttachment(attachments, value, locator, boardName);
+		ArrayList<Integer> pendingPositions = new ArrayList<>();
+		addAttachment(attachments, pendingPositions, value, locator, boardName, number);
 		JSONArray extra = value.optJSONArray("extra_files");
 		if (extra != null) {
 			for (int i = 0; i < extra.length(); i++) {
 				JSONObject file = extra.optJSONObject(i);
 				if (file != null) {
-					addAttachment(attachments, file, locator, boardName);
+					addAttachment(attachments, pendingPositions, file, locator, boardName, number);
 				}
 			}
 		}
-		return post.setAttachments(attachments);
+		return post.setAttachments(attachments).setSoyjakPendingMediaPositions(pendingPositions);
 	}
 
-	private static void addAttachment(ArrayList<FileAttachment> attachments, JSONObject file,
-			SoyjakChanLocator locator, String boardName) {
+	private static void addAttachment(List<FileAttachment> attachments, List<Integer> pendingPositions,
+			JSONObject file, SoyjakChanLocator locator, String boardName, String postNumber) {
+		if (flag(file, "filedeleted")) {
+			SoyjakDiagnostics.event("post_deleted_attachment", "no=" + postNumber);
+			return;
+		}
+		if (flag(file, "pending_approval")) {
+			pendingPositions.add(attachments.size() + pendingPositions.size());
+			SoyjakDiagnostics.event("post_pending_attachment", "no=" + postNumber);
+			return;
+		}
 		String mediaId = file.optString("tim");
 		String extension = file.optString("ext");
-		if (flag(file, "filedeleted") || flag(file, "pending_approval") || !MEDIA_ID.matcher(mediaId).matches()
-				|| !EXTENSION.matcher(extension).matches()) {
+		if (!MEDIA_ID.matcher(mediaId).matches() || !EXTENSION.matcher(extension).matches()) {
 			return;
 		}
 		String thumb = file.optString("thumb");

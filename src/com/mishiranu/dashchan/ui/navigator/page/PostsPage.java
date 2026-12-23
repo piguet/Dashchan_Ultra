@@ -4,6 +4,7 @@ import com.mishiranu.dashchan.widget.MotionDialogBuilder;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.content.res.ColorStateList;
+import android.graphics.Rect;
 import android.net.Uri;
 import android.os.Parcel;
 import android.os.Parcelable;
@@ -15,6 +16,7 @@ import android.view.Menu;
 import android.view.MenuItem;
 import android.view.SubMenu;
 import android.view.View;
+import android.view.ViewTreeObserver;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
@@ -22,6 +24,7 @@ import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import androidx.annotation.NonNull;
 import androidx.fragment.app.FragmentManager;
+import androidx.lifecycle.Lifecycle;
 import androidx.lifecycle.LifecycleOwner;
 import androidx.lifecycle.MutableLiveData;
 import androidx.lifecycle.ViewModel;
@@ -32,10 +35,13 @@ import chan.content.ChanPerformer;
 import chan.content.ChanConfiguration;
 import chan.content.ChanManager;
 import chan.content.RedirectException;
+import chan.http.HttpException;
+import chan.http.HttpHolder;
 import chan.text.ParseException;
 import chan.util.CommonUtils;
 import chan.util.StringUtils;
 import com.mishiranu.dashchan.R;
+import com.mishiranu.dashchan.chan.arhivach.ArhivachChanPerformer;
 import com.mishiranu.dashchan.chan.soyjak.SoyjakChanConfiguration;
 import com.mishiranu.dashchan.chan.soyjak.SoyjakReaderPage;
 import com.mishiranu.dashchan.content.HidePerformer;
@@ -47,6 +53,7 @@ import com.mishiranu.dashchan.content.PostsWindowCache;
 import com.mishiranu.dashchan.content.WatcherNotifications;
 import com.mishiranu.dashchan.content.async.CallbackProxy;
 import com.mishiranu.dashchan.content.async.ExtractPostsTask;
+import com.mishiranu.dashchan.content.async.HttpHolderTask;
 import com.mishiranu.dashchan.content.async.ReadPostsWindowTask;
 import com.mishiranu.dashchan.content.async.TaskViewModel;
 import com.mishiranu.dashchan.content.database.CommonDatabase;
@@ -80,6 +87,7 @@ import com.mishiranu.dashchan.ui.navigator.manager.ThreadshotPerformer;
 import com.mishiranu.dashchan.ui.navigator.manager.UiManager;
 import com.mishiranu.dashchan.ui.posting.Replyable;
 import com.mishiranu.dashchan.util.ConcurrentUtils;
+import com.mishiranu.dashchan.util.NetworkDiagnostics;
 import com.mishiranu.dashchan.util.GraphicsUtils;
 import com.mishiranu.dashchan.util.ListViewUtils;
 import com.mishiranu.dashchan.util.ResourceUtils;
@@ -97,14 +105,17 @@ import com.mishiranu.dashchan.widget.ThreadFabMenu;
 import com.mishiranu.dashchan.widget.PostsLayoutManager;
 import com.mishiranu.dashchan.widget.PullableWrapper;
 import com.mishiranu.dashchan.widget.SummaryLayout;
+import java.io.IOException;
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
 
@@ -121,6 +132,7 @@ public class PostsPage extends ListPage implements PostsAdapter.Callback, Favori
 		public boolean initialExtract = true;
 		public boolean eraseExtract;
 		public boolean windowedMode;
+		public boolean retentionValidated;
 		public final HashMap<PostNumber, PostItem> postItems = new HashMap<>();
 		public final PostItem.HideState.Map<PostNumber> hiddenPosts = new PostItem.HideState.Map<>();
 		public final HashSet<PostNumber> userPosts = new HashSet<>();
@@ -178,6 +190,88 @@ public class PostsPage extends ListPage implements PostsAdapter.Callback, Favori
 		};
 	}
 
+	// One visit only. Do not persist the opt-in or the supplementary response in the page cache.
+	public static class ArhivachModeViewModel extends ViewModel {
+		private boolean enabled;
+		private Map<PostNumber, Post> media;
+	}
+
+	private ArhivachModeViewModel arhivachMode;
+	private ArhivachImagesTask arhivachTask;
+	private String arhivachImagesToastId;
+
+	private final class ArhivachImagesTask extends HttpHolderTask<Void, Map<PostNumber, Post>> {
+		private final ArhivachChanPerformer performer;
+		private final String threadNumber;
+
+		ArhivachImagesTask(Chan chan, ArhivachChanPerformer performer, String threadNumber) {
+			super(chan);
+			this.performer = performer;
+			this.threadNumber = threadNumber;
+		}
+
+		@Override
+		protected Map<PostNumber, Post> run(HttpHolder holder) {
+			try {
+				return performer.readDeletedImages(threadNumber, holder);
+			} catch (HttpException | IOException | ParseException | RuntimeException e) {
+				return null;
+			}
+		}
+
+		@Override
+		protected void onComplete(Map<PostNumber, Post> media) {
+			if (arhivachTask != this) return;
+			arhivachTask = null;
+			if (!arhivachMode.enabled) return;
+			boolean first = arhivachMode.media == null;
+			if (media == null) {
+				disableArhivachImages();
+				if (isRunning()) arhivachImagesToastId = ClickableToast.show(R.string.arhivach_images_error);
+				return;
+			}
+			arhivachMode.media = media;
+			applyArhivachImages(media);
+			if (first && media.isEmpty() && isRunning()) {
+				arhivachImagesToastId = ClickableToast.show(R.string.arhivach_images_empty);
+			}
+		}
+	}
+
+	private void cancelArhivachTask() {
+		if (arhivachTask != null) {
+			arhivachTask.cancel();
+			arhivachTask = null;
+		}
+	}
+
+	private void requestArhivachImages() {
+		Chan chan = getChan();
+		if (arhivachMode == null || !(chan.performer instanceof ArhivachChanPerformer performer)) return;
+		cancelArhivachTask();
+		arhivachMode.enabled = true;
+		arhivachTask = new ArhivachImagesTask(chan, performer, getPage().threadNumber);
+		arhivachTask.execute(ConcurrentUtils.PARALLEL_EXECUTOR);
+		updateOptionsMenu();
+	}
+
+	private void disableArhivachImages() {
+		dismissArhivachImagesToast();
+		cancelArhivachTask();
+		arhivachMode.enabled = false;
+		arhivachMode.media = null;
+		applyArhivachImages(Collections.emptyMap());
+	}
+
+	private void applyArhivachImages(Map<PostNumber, Post> media) {
+		PaddedRecyclerView list = getRecyclerView();
+		ListPosition anchor = ListPosition.obtain(list, null);
+		getAdapter().setArhivachMedia(media);
+		if (anchor != null && list.getScrollState() == RecyclerView.SCROLL_STATE_IDLE
+				&& anchor.position < getAdapter().getItemCount()) anchor.apply(list);
+		updateOptionsMenu();
+	}
+
 	public static class ExtractViewModel extends TaskViewModel.Proxy<ExtractPostsTask, ExtractPostsTask.Callback> {}
 
 	/** One visit: survives view/configuration recreation, but is not saved in the navigation stack. */
@@ -225,7 +319,11 @@ public class PostsPage extends ListPage implements PostsAdapter.Callback, Favori
 		}
 
 		public void refresh(boolean reload, boolean visible, int checkInterval) {
-			if (session != null && session.refresh(reload, checkInterval)) {
+			refresh(reload, visible, checkInterval, null);
+		}
+
+		public void refresh(boolean reload, boolean visible, int checkInterval, NetworkDiagnostics.PostTrace postTrace) {
+			if (session != null && session.refresh(reload, checkInterval, postTrace)) {
 				visibleRefresh = visible;
 			}
 		}
@@ -234,6 +332,10 @@ public class PostsPage extends ListPage implements PostsAdapter.Callback, Favori
 			visibleRefresh = true;
 			recoveryPending = true;
 			session.recover(recovered);
+		}
+
+		boolean hasPendingRead() {
+			return (session != null && session.hasTask()) || result.getValue() != null;
 		}
 
 		public boolean hasTaskOrValue() {
@@ -382,6 +484,125 @@ public class PostsPage extends ListPage implements PostsAdapter.Callback, Favori
 		return (PostsAdapter) getRecyclerView().getAdapter();
 	}
 
+	private static final long TRACKED_REPLY_READ_DELAY_MS = 500L;
+	private final HashSet<PostNumber> pendingTrackedReplies = new HashSet<>();
+	private final HashMap<PostNumber, Long> visibleTrackedReplies = new HashMap<>();
+	private final Rect trackedReplyViewport = new Rect(), trackedReplyBounds = new Rect();
+	private ViewTreeObserver trackedReplyTree;
+	private long trackedReplyDeadline = Long.MAX_VALUE;
+	private final Runnable trackedRepliesChanged = this::refreshTrackedReplyVisibility;
+	private final Runnable confirmTrackedReplies = () -> {
+		trackedReplyDeadline = Long.MAX_VALUE;
+		checkTrackedReplyVisibility(true);
+	};
+	private final ViewTreeObserver.OnPreDrawListener trackedReplyPreDraw = () -> {
+		checkTrackedReplyVisibility(false);
+		return true;
+	};
+
+	private void refreshTrackedReplyVisibility() {
+		if (getLifecycle().getCurrentState() != Lifecycle.State.RESUMED) return;
+		Page page = getPage();
+		pendingTrackedReplies.clear();
+		pendingTrackedReplies.addAll(MyPostsStorage.getInstance().getUnreadReplyNumbers(
+				page.chanName, page.boardName, page.threadNumber));
+		visibleTrackedReplies.keySet().retainAll(pendingTrackedReplies);
+		if (pendingTrackedReplies.isEmpty()) {
+			stopTrackedReplyVisibility();
+		} else {
+			ViewTreeObserver tree = getRecyclerView().getViewTreeObserver();
+			if (trackedReplyTree != tree) {
+				detachTrackedReplyPreDraw();
+				trackedReplyTree = tree;
+				tree.addOnPreDrawListener(trackedReplyPreDraw);
+			}
+			// A push can update storage while the thread itself has no pending layout or redraw.
+			getRecyclerView().postInvalidateOnAnimation();
+		}
+	}
+
+	private void scheduleTrackedReplyConfirmation(long deadline) {
+		if (trackedReplyDeadline == deadline) return;
+		ConcurrentUtils.HANDLER.removeCallbacks(confirmTrackedReplies);
+		trackedReplyDeadline = deadline;
+		if (deadline != Long.MAX_VALUE) {
+			ConcurrentUtils.HANDLER.postDelayed(confirmTrackedReplies,
+					Math.max(1L, deadline - SystemClock.uptimeMillis()));
+		}
+	}
+
+	private void stopTrackedReplyVisibility() {
+		detachTrackedReplyPreDraw();
+		pendingTrackedReplies.clear();
+		visibleTrackedReplies.clear();
+		scheduleTrackedReplyConfirmation(Long.MAX_VALUE);
+	}
+
+	private void detachTrackedReplyPreDraw() {
+		if (trackedReplyTree != null) {
+			ViewTreeObserver current = getRecyclerView().getViewTreeObserver();
+			if (trackedReplyTree.isAlive()) trackedReplyTree.removeOnPreDrawListener(trackedReplyPreDraw);
+			// A detached view's observer may have been merged into the window observer on attachment.
+			if (current != trackedReplyTree && current.isAlive()) current.removeOnPreDrawListener(trackedReplyPreDraw);
+			trackedReplyTree = null;
+		}
+	}
+
+	private void checkTrackedReplyVisibility(boolean confirm) {
+		PaddedRecyclerView recycler = getRecyclerView();
+		if (getLifecycle().getCurrentState() != Lifecycle.State.RESUMED || !recycler.isShown() || recycler.getAlpha() < 0.5f
+				|| !recycler.hasWindowFocus()
+				|| getContext() instanceof FragmentHandler handler && handler.isContentObscured()
+				|| !recycler.getGlobalVisibleRect(trackedReplyViewport)) {
+			visibleTrackedReplies.clear();
+			scheduleTrackedReplyConfirmation(Long.MAX_VALUE);
+			return;
+		}
+		long now = SystemClock.uptimeMillis();
+		HashSet<PostNumber> visible = new HashSet<>();
+		HashSet<PostNumber> read = new HashSet<>();
+		PostsAdapter adapter = getAdapter();
+		for (int i = 0; i < recycler.getChildCount(); i++) {
+			View child = recycler.getChildAt(i);
+			RecyclerView.ViewHolder holder = recycler.getChildViewHolder(child);
+			int position = holder.getBindingAdapterPosition();
+			if (!(holder instanceof UiManager.Holder postHolder) || position == RecyclerView.NO_POSITION) continue;
+			PostItem post = postHolder.getPostItem();
+			if (post == null || adapter.getItem(position) != post || !pendingTrackedReplies.contains(post.getPostNumber())
+					|| post.getHideState().hidden || !child.isShown() || child.getAlpha() < 0.5f
+					|| !child.getGlobalVisibleRect(trackedReplyBounds)
+					|| !trackedReplyBounds.intersect(trackedReplyViewport)) continue;
+			// Half of the post, or half of the viewport for a long post, must actually be visible.
+			if (trackedReplyBounds.height() < Math.max(1, Math.min(child.getHeight(), trackedReplyViewport.height()) / 2)) continue;
+			PostNumber number = post.getPostNumber();
+			visible.add(number);
+			long seenAt = visibleTrackedReplies.computeIfAbsent(number, key -> now);
+			if (confirm && now - seenAt >= TRACKED_REPLY_READ_DELAY_MS) read.add(number);
+		}
+		visibleTrackedReplies.keySet().retainAll(visible);
+		if (!read.isEmpty()) {
+			Page page = getPage();
+			Set<PostNumber> marked = MyPostsStorage.getInstance().markRepliesRead(
+					page.chanName, page.boardName, page.threadNumber, read);
+			pendingTrackedReplies.removeAll(read);
+			visibleTrackedReplies.keySet().removeAll(read);
+			if (!marked.isEmpty()) {
+				WatcherNotifications.cancelReplies(getContext(), page.chanName, page.boardName, page.threadNumber, marked);
+				com.mishiranu.dashchan.media.VideoDiagnostics.recordUi("tracked_reply_read source=thread_visible count="
+						+ marked.size() + " pending=" + pendingTrackedReplies.size());
+			}
+			if (pendingTrackedReplies.isEmpty()) {
+				stopTrackedReplyVisibility();
+				return;
+			}
+		}
+		long deadline = Long.MAX_VALUE;
+		for (long seenAt : visibleTrackedReplies.values()) {
+			deadline = Math.min(deadline, seenAt + TRACKED_REPLY_READ_DELAY_MS);
+		}
+		scheduleTrackedReplyConfirmation(deadline);
+	}
+
 	private void setupReplyWithSwipe(PaddedRecyclerView recyclerView, PostsAdapter adapter) {
 		Page source = getPage();
 		replySwipe = new ReplySwipeController(recyclerView, adapter, new ReplySwipeController.Host() {
@@ -431,6 +652,17 @@ public class PostsPage extends ListPage implements PostsAdapter.Callback, Favori
 		hidePerformer = new HidePerformer(context);
 		RetainableExtra retainableExtra = getRetainableExtra(RetainableExtra.FACTORY);
 		ParcelableExtra parcelableExtra = getParcelableExtra(ParcelableExtra.FACTORY);
+		boolean threadExpired = PagesDatabase.getInstance().beginThreadView(this,
+				new PagesDatabase.ThreadKey(page.chanName, page.boardName, page.threadNumber), retainableExtra.retentionValidated);
+		retainableExtra.retentionValidated = true;
+		if (threadExpired) {
+			retainableExtra.clear();
+			retainableExtra.cache = null;
+			retainableExtra.cacheState = null;
+			retainableExtra.postItems.clear();
+			retainableExtra.searchPostNumbers = Collections.emptyList();
+			retainableExtra.searching = false;
+		}
 		boolean windowedEnabled = Preferences.isWindowedThreadLoadingEnabled();
 		if (retainableExtra.windowedMode != windowedEnabled) {
 			retainableExtra.cache = null;
@@ -461,6 +693,12 @@ public class PostsPage extends ListPage implements PostsAdapter.Callback, Favori
 		PostsAdapter adapter = new PostsAdapter(this, page.chanName, uiManager,
 				replyable, postStateProvider, getFragmentManager(), recyclerView, retainableExtra.postItems,
 				windowedMode ? this : null);
+		if (getChan().performer instanceof ArhivachChanPerformer) {
+			arhivachMode = getViewModel(ArhivachModeViewModel.class);
+			if (arhivachMode.enabled && arhivachMode.media != null) {
+				adapter.setArhivachMedia(arhivachMode.media);
+			}
+		}
 		adapter.getConfigurationSet().openedThreadTitle = this::obtainTitle;
 		if (!windowedMode && retainableExtra.cache != null) {
 			adapter.setContextRevision(retainableExtra.cache.state, retainableExtra.contextEpoch);
@@ -543,8 +781,8 @@ public class PostsPage extends ListPage implements PostsAdapter.Callback, Favori
 		if (initRequest.postNumber != null) {
 			parcelableExtra.scrollToPostNumber = initRequest.postNumber;
 		}
-		boolean hasNewPosts = consumeNewPostData();
-		boolean load = initRequest.recovered == null && (initRequest.shouldLoad || hasNewPosts);
+		PostingService.NewPostData newPost = consumeNewPostData();
+		boolean load = initRequest.recovered == null && (threadExpired || initRequest.shouldLoad || newPost != null);
 		if (initRequest.recovered != null) readViewModel.recover(initRequest.recovered.posts());
 		if (windowedMode) {
 			pendingWindowListPosition = takeListPosition();
@@ -573,7 +811,7 @@ public class PostsPage extends ListPage implements PostsAdapter.Callback, Favori
 				}
 				if (initRequest.recovered == null) loadPostsWindow(parcelableExtra.scrollToPostNumber, position, false);
 				if (load && !readViewModel.hasTaskOrValue()) {
-					refreshPostsWithoutIndication(false);
+					refreshPostsWithoutIndication(newPost);
 				}
 				if (!cachedPosition && adapter.getItemCount() == 0) {
 					recyclerView.getPullable().startBusyState(PullableWrapper.Side.BOTH);
@@ -622,7 +860,7 @@ public class PostsPage extends ListPage implements PostsAdapter.Callback, Favori
 			if (readViewModel.hasTaskOrValue()) {
 				progress = true;
 			} else if (load) {
-				refreshPostsWithoutIndication(false);
+				refreshPostsWithoutIndication(newPost);
 				progress = true;
 			}
 			if (progress) {
@@ -648,6 +886,11 @@ public class PostsPage extends ListPage implements PostsAdapter.Callback, Favori
 
 	@Override
 	protected void onResume() {
+		if (arhivachMode != null && arhivachMode.enabled && arhivachMode.media == null && arhivachTask == null) {
+			requestArhivachImages();
+		}
+		MyPostsStorage.getInstance().getObservable().register(trackedRepliesChanged);
+		refreshTrackedReplyVisibility();
 		// Experimental toolbar preferences can change while this thread remains on the back stack.
 		threadFabActions = Preferences.getEnabledThreadFabActions();
 		threadFabClick = Preferences.getThreadFabPressAction(false);
@@ -669,9 +912,21 @@ public class PostsPage extends ListPage implements PostsAdapter.Callback, Favori
 			retainableExtra.dialogsState = null;
 		}
 		if (replySwipe != null) replySwipe.resume();
+		scheduleSoyjakRetry();
+	}
+
+	private void dismissArhivachImagesToast() {
+		if (arhivachImagesToastId == null) return;
+		if (ClickableToast.isShowing(arhivachImagesToastId)) ClickableToast.cancel();
+		arhivachImagesToastId = null;
 	}
 
 	@Override protected void onPause() {
+		dismissArhivachImagesToast();
+		dismissArhivachEditedToast();
+		MyPostsStorage.getInstance().getObservable().unregister(trackedRepliesChanged);
+		stopTrackedReplyVisibility();
+		ConcurrentUtils.HANDLER.removeCallbacks(soyjakRetry);
 		if (replySwipe != null) replySwipe.pause();
 	}
 
@@ -847,6 +1102,11 @@ public class PostsPage extends ListPage implements PostsAdapter.Callback, Favori
 
 	@Override
 	protected void onDestroy() {
+		dismissArhivachImagesToast();
+		dismissArhivachEditedToast();
+		cancelArhivachTask();
+		stopTrackedReplyVisibility();
+		clearSoyjakRefresh();
 		CommonDatabase.getInstance().getPosts().getOwnPostObservable().unregister(ownPostObserver);
 		if (replySwipe != null) { replySwipe.close(); replySwipe = null; }
 		finishGalleryRefresh(new ErrorItem(ErrorItem.Type.UNKNOWN));
@@ -878,6 +1138,7 @@ public class PostsPage extends ListPage implements PostsAdapter.Callback, Favori
 		ConcurrentUtils.HANDLER.removeCallbacks(storePositionRunnable);
 		storePositionRunnable.run();
 		FavoritesStorage.getInstance().getObservable().unregister(this);
+		PagesDatabase.getInstance().endThreadView(this);
 		setCustomSearchView(null);
 	}
 
@@ -888,9 +1149,86 @@ public class PostsPage extends ListPage implements PostsAdapter.Callback, Favori
 
 	@Override
 	protected void onHandleNewPostDataList() {
-		if (consumeNewPostData()) {
-			refreshPosts(false);
+		PostingService.NewPostData newPost = consumeNewPostData();
+		if (newPost != null) {
+			startProgressIfNecessary();
+			refreshPostsWithoutIndication(newPost);
 		}
+	}
+
+	private static final int SOYJAK_REFRESH_LIMIT = 3;
+	private static final int SOYJAK_REFRESH_RETRY_MS = 5000;
+	private final HashMap<PostNumber, Integer> pendingSoyjakPosts = new HashMap<>();
+	private final Runnable soyjakRetry = this::runSoyjakRefresh;
+	private int soyjakCacheGeneration;
+	private boolean checkingSoyjakCache;
+
+	public void refreshSoyjakPosts(Collection<PostNumber> postNumbers) {
+		for (PostNumber number : postNumbers) pendingSoyjakPosts.putIfAbsent(number, 0);
+		runSoyjakRefresh();
+	}
+
+	private void runSoyjakRefresh() {
+		ConcurrentUtils.HANDLER.removeCallbacks(soyjakRetry);
+		if (!isRunning() || getLifecycle().getCurrentState() != Lifecycle.State.RESUMED
+				|| pendingSoyjakPosts.isEmpty() || checkingSoyjakCache
+				|| getViewModel(ReadViewModel.class).hasPendingRead()) return;
+		pendingSoyjakPosts.values().removeIf(attempts -> attempts >= SOYJAK_REFRESH_LIMIT);
+		if (pendingSoyjakPosts.isEmpty()) return;
+		for (Map.Entry<PostNumber, Integer> entry : pendingSoyjakPosts.entrySet()) {
+			entry.setValue(entry.getValue() + 1);
+		}
+		refreshPosts(false);
+	}
+
+	private void checkSoyjakRefreshResult() {
+		if (pendingSoyjakPosts.isEmpty()) return;
+		ConcurrentUtils.HANDLER.removeCallbacks(soyjakRetry);
+		checkingSoyjakCache = true;
+		int generation = ++soyjakCacheGeneration;
+		Page page = getPage();
+		if (page == null || page.threadNumber == null) {
+			clearSoyjakRefresh();
+			return;
+		}
+		PagesDatabase.ThreadKey key = new PagesDatabase.ThreadKey(page.chanName, page.boardName, page.threadNumber);
+		Set<PostNumber> checking = new HashSet<>(pendingSoyjakPosts.keySet());
+		ConcurrentUtils.PARALLEL_EXECUTOR.execute(() -> {
+			try {
+				// The adapter may contain only one window of a large thread.
+				checking.retainAll(PagesDatabase.getInstance().getPostNumbers(key));
+			} catch (RuntimeException e) {
+				ConcurrentUtils.HANDLER.post(() -> {
+					if (generation == soyjakCacheGeneration) clearSoyjakRefresh();
+				});
+				return;
+			}
+			ConcurrentUtils.HANDLER.post(() -> {
+				if (generation != soyjakCacheGeneration) return;
+				// Reset even when the page paused during the cache check, otherwise the
+				// pending refresh would remain blocked after resume.
+				checkingSoyjakCache = false;
+				if (!isRunning()) return;
+				pendingSoyjakPosts.keySet().removeAll(checking);
+				pendingSoyjakPosts.values().removeIf(attempts -> attempts >= SOYJAK_REFRESH_LIMIT);
+				scheduleSoyjakRetry();
+			});
+		});
+	}
+
+	private void scheduleSoyjakRetry() {
+		ConcurrentUtils.HANDLER.removeCallbacks(soyjakRetry);
+		if (!pendingSoyjakPosts.isEmpty() && !checkingSoyjakCache
+				&& getLifecycle().getCurrentState() == Lifecycle.State.RESUMED) {
+			ConcurrentUtils.HANDLER.postDelayed(soyjakRetry, SOYJAK_REFRESH_RETRY_MS);
+		}
+	}
+
+	private void clearSoyjakRefresh() {
+		++soyjakCacheGeneration;
+		checkingSoyjakCache = false;
+		pendingSoyjakPosts.clear();
+		ConcurrentUtils.HANDLER.removeCallbacks(soyjakRetry);
 	}
 
 	@Override
@@ -1059,6 +1397,17 @@ public class PostsPage extends ListPage implements PostsAdapter.Callback, Favori
 				&& configuration.isWebsiteReplyEnabled();
 	}
 
+	private void openSoyjakReplyPage() {
+		Page page = getPage();
+		Chan chan = getChan();
+		Uri uri = chan.locator.safe(false).createThreadUri(page.boardName, page.threadNumber);
+		if (SoyjakReaderPage.isSite(uri) && chan.locator.safe(false).isThreadUri(uri)) {
+			((FragmentHandler) getContext()).pushFragment(BrowserFragment.forSoyjakReply(uri));
+		} else {
+			ClickableToast.show(R.string.unknown_address);
+		}
+	}
+
 	private boolean isThreadFabActionAvailable(ThreadFabAction action) {
 		switch (action) {
 			case REPLY: return canOpenSoyjakReply() || replyable != null && replyable.onRequestReply(false);
@@ -1157,17 +1506,13 @@ public class PostsPage extends ListPage implements PostsAdapter.Callback, Favori
 	private boolean performThreadAction(int id, boolean fromFab) {
 		Page page = getPage();
 		if (id == R.id.menu_add_post) {
-			if (canOpenSoyjakReply()) {
-				Chan chan = getChan();
-				Uri uri = chan.locator.safe(false).createThreadUri(page.boardName, page.threadNumber);
-				if (SoyjakReaderPage.isSite(uri) && chan.locator.safe(false).isThreadUri(uri)) {
-					((FragmentHandler) getContext()).pushFragment(BrowserFragment.forSoyjakReply(uri));
-				} else {
-					ClickableToast.show(R.string.unknown_address);
-				}
-			} else if (replyable != null && replyable.onRequestReply(false)) {
+			if (replyable != null && replyable.onRequestReply(false)) {
 				getUiManager().navigator().navigatePosting(page.chanName, page.boardName, page.threadNumber);
+			} else if (canOpenSoyjakReply()) {
+				openSoyjakReplyPage();
 			}
+		} else if (id == R.id.menu_soyjak_reply_with_file) {
+			if (canOpenSoyjakReply()) openSoyjakReplyPage();
 		} else if (id == R.id.menu_refresh || id == R.id.menu_reload) {
 			if (!hasReachableThreadFabAction(ThreadFabAction.REFRESH) || !hasReadTask() && !hasExtractTask()) {
 				refreshPosts(id == R.id.menu_reload);
@@ -1209,9 +1554,14 @@ public class PostsPage extends ListPage implements PostsAdapter.Callback, Favori
 		menu.add(0, R.id.menu_add_post, 0, R.string.reply)
 				.setIcon(getActionBarIcon(R.attr.iconActionAddPost))
 				.setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM);
+		menu.add(0, R.id.menu_soyjak_reply_with_file, 0, R.string.soyjak_reply_with_file);
 		menu.add(0, R.id.menu_search, 0, R.string.search)
 				.setShowAsAction(MenuItem.SHOW_AS_ACTION_COLLAPSE_ACTION_VIEW);
 		menu.add(0, R.id.menu_gallery, 0, R.string.gallery);
+		if (arhivachMode != null) {
+			menu.add(0, R.id.menu_arhivach_images, 999, R.string.arhivach_images_show)
+					.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
+		}
 		android.graphics.drawable.Drawable galleryIcon = getToolbarContext()
 				.getDrawable(R.drawable.ic_photo_library).mutate();
 		galleryIcon.setTint(ResourceUtils.getColor(getToolbarContext(), android.R.attr.textColorPrimary));
@@ -1253,8 +1603,20 @@ public class PostsPage extends ListPage implements PostsAdapter.Callback, Favori
 		RetainableExtra retainableExtra = getRetainableExtra(RetainableExtra.FACTORY);
 		menu.findItem(R.id.menu_add_post).setVisible(isThreadFabActionAvailable(ThreadFabAction.REPLY)
 				&& !hasReachableThreadFabAction(ThreadFabAction.REPLY));
+		menu.findItem(R.id.menu_soyjak_reply_with_file).setVisible(canOpenSoyjakReply());
 		menu.findItem(R.id.menu_search).setVisible(!windowedMode);
 		menu.findItem(R.id.menu_thread_title).setChecked(Preferences.isShowOriginalPostTitle());
+		MenuItem eye = menu.findItem(R.id.menu_arhivach_images);
+		if (eye != null && arhivachMode != null) {
+			boolean enabled = arhivachMode.enabled;
+			boolean pending = enabled && arhivachMode.media == null;
+			android.graphics.drawable.Drawable icon = getToolbarContext().getDrawable(pending
+					? R.drawable.ic_arhivach_wait : enabled ? R.drawable.ic_arhivach_eye : R.drawable.ic_pe_hide).mutate();
+			icon.setTint(enabled ? ThemeEngine.getColorScheme(getToolbarContext()).linkColor
+					: ResourceUtils.getColor(getToolbarContext(), android.R.attr.textColorPrimary));
+			eye.setIcon(icon).setTitle(pending ? R.string.arhivach_images_cancel
+					: enabled ? R.string.arhivach_images_hide : R.string.arhivach_images_show);
+		}
 		boolean floatingGallery = hasReachableThreadFabAction(ThreadFabAction.GALLERY);
 		boolean galleryButton = Preferences.isThreadGalleryButtonEnabled() && !floatingGallery;
 		menu.findItem(R.id.menu_gallery).setVisible(!windowedMode && !galleryButton && !floatingGallery);
@@ -1330,6 +1692,11 @@ public class PostsPage extends ListPage implements PostsAdapter.Callback, Favori
 	public boolean onOptionsItemSelected(MenuItem item) {
 		Page page = getPage();
 		PostsAdapter adapter = getAdapter();
+		if (item.getItemId() == R.id.menu_arhivach_images && arhivachMode != null) {
+			if (arhivachMode.enabled) disableArhivachImages();
+			else requestArhivachImages();
+			return true;
+		}
 		if (performThreadAction(item.getItemId(), false)) return true;
 		if (item.getItemId() == R.id.menu_thread_title) {
 			boolean show = !Preferences.isShowOriginalPostTitle();
@@ -1425,7 +1792,7 @@ public class PostsPage extends ListPage implements PostsAdapter.Callback, Favori
 			int postsWithFiles = 0;
 			int links = 0;
 			for (PostItem postItem : postsPage.getAdapter()) {
-				List<AttachmentItem> attachmentItems = postItem.getAttachmentItems();
+				List<AttachmentItem> attachmentItems = postsPage.getAdapter().attachmentsFor(postItem);
 				if (attachmentItems != null) {
 					int itFiles = 0;
 					for (AttachmentItem attachmentItem : attachmentItems) {
@@ -1448,7 +1815,7 @@ public class PostsPage extends ListPage implements PostsAdapter.Callback, Favori
 					}
 				}
 			}
-			AlertDialog dialog = MotionDialogBuilder.standard(context)
+			AlertDialog dialog = MotionDialogBuilder.standard(context).withPredictiveDismissal()
 					.setTitle(R.string.summary)
 					.setPositiveButton(android.R.string.ok, null)
 					.create();
@@ -1626,7 +1993,7 @@ public class PostsPage extends ListPage implements PostsAdapter.Callback, Favori
 		if (searchWorker != null) {
 			searchWorker.cancel();
 		}
-		searchWorker = new SearchWorker(postStateProvider, getChan(), postItems, query,
+		searchWorker = new SearchWorker(postStateProvider, getChan(), adapter, postItems, query,
 				lastEditedPostNumbers, lastNewPostNumbers, this::onSearchResult);
 		setCustomSearchView(searchProcessView);
 		return false;
@@ -1704,7 +2071,7 @@ public class PostsPage extends ListPage implements PostsAdapter.Callback, Favori
 				retainableExtra.searchPostNumbers.size());
 	}
 
-	private boolean consumeNewPostData() {
+	private PostingService.NewPostData consumeNewPostData() {
 		Page page = getPage();
 		return PostingService.consumeNewPostData(getContext(), page.chanName, page.boardName, page.threadNumber);
 	}
@@ -1903,6 +2270,15 @@ public class PostsPage extends ListPage implements PostsAdapter.Callback, Favori
 
 	private void refreshPostsWithoutIndication(boolean reload) { refreshController.refreshPostsWithoutIndication(reload); }
 
+	private void refreshPostsWithoutIndication(PostingService.NewPostData newPost) {
+		if (newPost != null && newPost.postTrace != null) {
+			newPost.postTrace.event("thread_refresh_requested");
+			getViewModel(ReadViewModel.class).refresh(false, true, 0, newPost.postTrace);
+		} else {
+			refreshPostsWithoutIndication(false);
+		}
+	}
+
 	private boolean hasExtractTask() { return refreshController.hasExtractTask(); }
 
 	private boolean hasReadTask() { return refreshController.hasReadTask(); }
@@ -1972,6 +2348,9 @@ public class PostsPage extends ListPage implements PostsAdapter.Callback, Favori
 		public boolean hasEdited;
 		public int replyCount;
 		public PostNumber postNumber;
+		com.mishiranu.dashchan.content.ArhivachDiffDiagnostics.Operation archiveExtraction;
+
+		boolean editedOnly() { return hasEdited && newCount == 0 && deletedCount == 0 && replyCount == 0; }
 
 		public boolean update(boolean toastVisible, int newCount, int deletedCount, boolean hasEdited, int replyCount) {
 			if (toastVisible) {
@@ -1990,6 +2369,17 @@ public class PostsPage extends ListPage implements PostsAdapter.Callback, Favori
 	}
 
 	private final LastToast lastToast = new LastToast();
+
+	private void dismissArhivachEditedToast() {
+		if (!"arhivach".equals(getPage().chanName) || !lastToast.editedOnly()) return;
+		if (ClickableToast.isShowing(lastToast.id)) {
+			ClickableToast.cancel();
+			com.mishiranu.dashchan.content.ArhivachDiffDiagnostics.log(lastToast.archiveExtraction,
+					"stage=toast action=close active=false visible_before=true");
+		}
+		lastToast.id = null;
+		lastToast.archiveExtraction = null;
+	}
 
 	@Override
 	public void onExtractPostsComplete(ExtractPostsTask.Result result, boolean cancelled) {
@@ -2025,8 +2415,17 @@ public class PostsPage extends ListPage implements PostsAdapter.Callback, Favori
 				return;
 			}
 		}
-		WatcherNotifications.cancelReplies(getContext(),
-				page.chanName, page.boardName, page.threadNumber, result.replyPosts);
+		// Keep notifications for tracked replies until the corresponding post is actually read.
+		// Preserve the existing cancellation for ordinary untracked reply notifications.
+		if (!result.replyPosts.isEmpty()) {
+			HashSet<PostNumber> untrackedReplies = new HashSet<>(result.replyPosts);
+			untrackedReplies.removeAll(MyPostsStorage.getInstance().getUnreadReplyNumbers(
+					page.chanName, page.boardName, page.threadNumber));
+			if (!untrackedReplies.isEmpty()) {
+				WatcherNotifications.cancelReplies(getContext(),
+						page.chanName, page.boardName, page.threadNumber, untrackedReplies);
+			}
+		}
 
 		RetainableExtra retainableExtra = getRetainableExtra(RetainableExtra.FACTORY);
 		PaddedRecyclerView recyclerView = getRecyclerView();
@@ -2178,6 +2577,9 @@ public class PostsPage extends ListPage implements PostsAdapter.Callback, Favori
 		boolean hasEdited = !result.editedPosts.isEmpty();
 		int replyCount = result.replyPosts.size();
 		boolean toastVisible = ClickableToast.isShowing(lastToast.id);
+		boolean archive = "arhivach".equals(getPage().chanName);
+		boolean active = getLifecycle().getCurrentState() == Lifecycle.State.RESUMED;
+		String toastAction = "skip_no_changes";
 		if (lastToast.update(toastVisible, newCount, deletedCount, hasEdited, replyCount)) {
 			application.updateAdapters = true;
 			String message;
@@ -2201,7 +2603,11 @@ public class PostsPage extends ListPage implements PostsAdapter.Callback, Favori
 				message = getString(R.string.some_posts_have_been_edited);
 			}
 
-			if (!refreshController.hasGalleryRefresh() && lastToast.newCount > 0) {
+			boolean galleryRefresh = refreshController.hasGalleryRefresh();
+			boolean skipEdited = archive && lastToast.editedOnly() && !active;
+			if (galleryRefresh) toastAction = "skip_gallery";
+			else if (skipEdited) toastAction = "skip_inactive";
+			else if (lastToast.newCount > 0) {
 				PostNumber showPostNumber;
 				if (toastVisible && lastToast.postNumber != null) {
 					showPostNumber = lastToast.postNumber;
@@ -2219,9 +2625,12 @@ public class PostsPage extends ListPage implements PostsAdapter.Callback, Favori
 								}
 							}
 						}));
-			} else if (!refreshController.hasGalleryRefresh()) {
+				toastAction = lastToast.id != null ? toastVisible ? "update" : "show" : "unavailable";
+			} else {
 				lastToast.id = ClickableToast.show(message, lastToast.id, null);
+				toastAction = lastToast.id != null ? toastVisible ? "update" : "show" : "unavailable";
 			}
+			if (!galleryRefresh && !skipEdited && lastToast.id != null) lastToast.archiveExtraction = result.archiveExtraction;
 
 			if (deletedCount > 0 || hasEdited) {
 				HashSet<PostNumber> editedPostNumbers = toastVisible
@@ -2238,6 +2647,12 @@ public class PostsPage extends ListPage implements PostsAdapter.Callback, Favori
 			}
 			retainableExtra.errorItem = null;
 		}
+		if (result.archiveExtraction != null) com.mishiranu.dashchan.content.ArhivachDiffDiagnostics.log(result.archiveExtraction,
+				"stage=toast action=" + toastAction + " active=" + active + " visible_before=" + toastVisible
+						+ " new=" + newCount + " deleted=" + deletedCount + " edited=" + result.editedPosts.size()
+						+ " replies=" + replyCount + " accumulated_new=" + lastToast.newCount
+						+ " accumulated_deleted=" + lastToast.deletedCount + " accumulated_edited=" + lastToast.hasEdited
+						+ " accumulated_replies=" + lastToast.replyCount);
 	}
 
 	private void finishExtractApplication(ExtractPostsTask.Result result, ExtractApplication application,
@@ -2297,8 +2712,6 @@ public class PostsPage extends ListPage implements PostsAdapter.Callback, Favori
 		}
 		ParcelableExtra parcelableExtra = getParcelableExtra(ParcelableExtra.FACTORY);
 		Page page = getPage();
-		MyPostsStorage.getInstance().markThreadRead(page.chanName, page.boardName, page.threadNumber);
-
 		if (firstLayout && (parcelableExtra.scrollToPostNumber == null ||
 				!scrollToPostFromExtra(true)) && listPosition != null) {
 			listPosition.apply(getRecyclerView());
@@ -2398,11 +2811,16 @@ public class PostsPage extends ListPage implements PostsAdapter.Callback, Favori
 
 	@Override
 	public void onReadPostsSuccess(PagesDatabase.Cache.State cacheState, ConsumeReplies consumeReplies) {
+		checkSoyjakRefreshResult();
 		clearBrowserChallenge();
 		ReadViewModel readViewModel = getViewModel(ReadViewModel.class);
 		if (!readViewModel.visibleRecoveryResult) setThreadDeleted(false);
 		refreshController.markReadComplete();
 		RetainableExtra retainableExtra = getRetainableExtra(RetainableExtra.FACTORY);
+		if (arhivachMode != null && arhivachMode.enabled && (readViewModel.visibleReadResult
+				|| !CommonUtils.equals(cacheState, retainableExtra.cacheState))) {
+			requestArhivachImages();
+		}
 		retainableExtra.cacheState = cacheState;
 		if (windowedMode) {
 			consumeReplies.consume();
@@ -2435,6 +2853,7 @@ public class PostsPage extends ListPage implements PostsAdapter.Callback, Favori
 
 	@Override
 	public void onReadPostsRedirect(RedirectException.Target target) {
+		clearSoyjakRefresh();
 		finishGalleryRefresh(new ErrorItem(ErrorItem.Type.THREAD_NOT_EXISTS));
 		cancelProgressIfNecessary();
 		queueNextRefresh(false);
@@ -2443,6 +2862,7 @@ public class PostsPage extends ListPage implements PostsAdapter.Callback, Favori
 
 	@Override
 	public void onReadPostsFail(ErrorItem errorItem) {
+		clearSoyjakRefresh();
 		if (errorItem.type == ErrorItem.Type.THREAD_NOT_EXISTS) setThreadDeleted(true);
 		cancelProgressIfNecessary();
 		handleError(errorItem);
@@ -2592,6 +3012,7 @@ public class PostsPage extends ListPage implements PostsAdapter.Callback, Favori
 
 		private final UiManager.PostStateProvider postStateProvider;
 		private final Chan chan;
+		private final UiManager.PostsProvider postsProvider;
 		private final List<PostItem> postItems;
 		private final Set<PostNumber> editedPostNumbers;
 		private final Set<PostNumber> newPostNumbers;
@@ -2604,10 +3025,12 @@ public class PostsPage extends ListPage implements PostsAdapter.Callback, Favori
 
 		private int start = 0;
 
-		public SearchWorker(UiManager.PostStateProvider postStateProvider, Chan chan, List<PostItem> postItems,
+		public SearchWorker(UiManager.PostStateProvider postStateProvider, Chan chan,
+				UiManager.PostsProvider postsProvider, List<PostItem> postItems,
 				String query, Set<PostNumber> editedPostNumbers, Set<PostNumber> newPostNumbers, Callback callback) {
 			this.postStateProvider = postStateProvider;
 			this.chan = chan;
+			this.postsProvider = postsProvider;
 			this.postItems = postItems;
 			this.newPostNumbers = newPostNumbers;
 			this.editedPostNumbers = editedPostNumbers;
@@ -2646,8 +3069,10 @@ public class PostsPage extends ListPage implements PostsAdapter.Callback, Favori
 							break;
 						}
 					}
-					boolean hasAttachments = postItem.hasAttachments();
-					boolean deleted = postItem.isDeleted();
+					List<AttachmentItem> attachmentItems = postsProvider.attachmentsFor(postItem);
+					boolean hasAttachments = attachmentItems != null;
+					boolean deleted = postItem.isDeleted() || postItem.getPost().isArhivachDeleted()
+							|| hasAttachments && !postItem.hasAttachments();
 					boolean edited = editedPostNumbers.contains(postNumber);
 					boolean newPost = newPostNumbers.contains(postNumber);
 					boolean originalPoster = postItem.isOriginalPoster();
@@ -2663,7 +3088,6 @@ public class PostsPage extends ListPage implements PostsAdapter.Callback, Favori
 					String subject = postItem.getSubject().toLowerCase(locale);
 					String name = postItem.getFullName(chan).toString().toLowerCase(locale);
 					fileNames.clear();
-					List<AttachmentItem> attachmentItems = postItem.getAttachmentItems();
 					if (attachmentItems != null) {
 						for (AttachmentItem attachmentItem : attachmentItems) {
 							String fileName = attachmentItem.getFileName(chan);

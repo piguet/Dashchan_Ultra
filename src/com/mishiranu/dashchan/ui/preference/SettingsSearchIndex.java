@@ -27,6 +27,9 @@ public final class SettingsSearchIndex {
 			@Override
 			ContentFragment createFragment() { return new SecurityFragment(); }
 		},
+		DATA_RETENTION(R.string.security_title, R.string.security_storage_title) {
+			@Override ContentFragment createFragment() { return new DataRetentionFragment(); }
+		},
 		GENERAL(R.string.general) {
 			@Override
 			ContentFragment createFragment() { return new GeneralFragment(); }
@@ -409,10 +412,10 @@ public final class SettingsSearchIndex {
 		add(context, entries, Screen.GENERAL, R.string.general);
 		if (BuildConfig.ENABLE_APP_SECURITY_SETTINGS) {
 			add(context, entries, Screen.SECURITY, R.string.security_title);
-			add(context, entries, Screen.SECURITY, R.string.security_primary_pin);
+			add(context, entries, Screen.SECURITY, R.string.security_change_pin);
 			add(context, entries, Screen.SECURITY, R.string.security_additional_pin);
-			add(context, entries, Screen.SECURITY, R.string.security_authentication_mode, R.string.security_authentication_mode_search, null);
-			add(context, entries, Screen.SECURITY, R.string.security_reauthentication);
+			add(context, entries, Screen.SECURITY, R.string.security_status_on, R.string.security_authentication_mode_search, null);
+			add(context, entries, Screen.SECURITY, R.string.security_reentry);
 			add(context, entries, Screen.SECURITY, R.string.security_allow_screenshots);
 			add(context, entries, Screen.SECURITY, R.string.security_hide_pip_video, R.string.security_hide_pip_video_summary, null);
 			add(context, entries, Screen.SECURITY, R.string.security_hide_reply_text, R.string.security_hide_reply_text_summary, null);
@@ -420,6 +423,15 @@ public final class SettingsSearchIndex {
 			add(context, entries, Screen.SECURITY, com.mishiranu.dashchan.widget.CompactDialogUi.isEnabled()
 					? R.string.pin_help_title : R.string.security_limits, R.string.security_limits_summary, null);
 			add(context, entries, Screen.SECURITY, R.string.security_guide);
+			add(context, entries, Screen.DATA_RETENTION, R.string.security_storage_title, R.string.security_storage_summary, null);
+			add(context, entries, Screen.DATA_RETENTION, R.string.security_storage_thumbnails, R.string.security_storage_thumbnails_description, null);
+			add(context, entries, Screen.DATA_RETENTION, R.string.security_storage_attachment_thumbnails,
+					R.string.security_storage_attachment_description, null);
+			if (BuildConfig.ENABLE_LOCAL_TRANSLATION) {
+				add(context, entries, Screen.DATA_RETENTION, R.string.security_storage_translations,
+						R.string.security_storage_translations_description, null);
+			}
+			add(context, entries, Screen.DATA_RETENTION, R.string.security_storage_history, R.string.security_storage_history_description, null);
 		}
 		add(context, entries, Screen.FORUMS, R.string.forums);
 		add(context, entries, Screen.FORUMS, R.string.onechan_ca, R.string.onechan_ca_summary,
@@ -461,6 +473,7 @@ public final class SettingsSearchIndex {
 		add(context, entries, Screen.ACCESSIBILITY, R.string.accessibility);
 
 		add(context, entries, Screen.GENERAL, R.string.language, 0, Preferences.KEY_LOCALE);
+		add(context, entries, Screen.GENERAL, R.string.date_format, 0, Preferences.KEY_DISPLAY_DATE_FORMAT);
 		add(context, entries, Screen.GENERAL, R.string.close_pages, R.string.close_pages__summary,
 				Preferences.KEY_CLOSE_ON_BACK);
 		add(context, entries, Screen.GENERAL, R.string.restore_pages, R.string.restore_pages__summary,
@@ -504,6 +517,10 @@ public final class SettingsSearchIndex {
 		add(context, entries, Screen.EXPERIMENTAL, R.string.s24_ultra_oneui9_toolbar_fix,
 				R.string.s24_ultra_oneui9_toolbar_fix_summary, Preferences.KEY_S24_ULTRA_ONEUI9_TOOLBAR_FIX);
 		addExperimentalToggle(context, entries, ExperimentalPreferenceDescriptors.lenovoTb375fcBackFix());
+		addExperimentalToggle(context, entries, ExperimentalPreferenceDescriptors.onePlusLe2101BackFix());
+		addExperimentalToggle(context, entries, ExperimentalPreferenceDescriptors.adaptiveWatcher());
+		addExperimentalToggle(context, entries, ExperimentalPreferenceDescriptors.cachedMediaGallery());
+		addExperimentalToggle(context, entries, ExperimentalPreferenceDescriptors.pixel8Android17VideoFix());
 		addExperimentalToggle(context, entries, ExperimentalPreferenceDescriptors.playerPreviewSpeedTypography());
 		add(context, entries, Screen.DIAGNOSTICS, R.string.crash_report_prompt_enabled,
 				R.string.crash_report_prompt_summary, Preferences.KEY_CRASH_REPORT_PROMPTS);
@@ -561,6 +578,7 @@ public final class SettingsSearchIndex {
 			}
 		}
 		add(context, entries, Preferences.isTrackMyPostsEnabled() ? Screen.REPLY_ADVANCED : Screen.REPLY_NOTIFICATIONS, R.string.reply_erase);
+		add(context, entries, Screen.DIAGNOSTICS, R.string.network_activity_title, R.string.network_activity_summary, null);
 		add(context, entries, Screen.DIAGNOSTICS, R.string.video_diagnostics_start,
 				R.string.app_diagnostics_summary, null);
 		add(context, entries, Screen.APPEARANCE, R.string.wallpaper_background,
@@ -678,6 +696,9 @@ public final class SettingsSearchIndex {
 		add(context, entries, Screen.CONTENTS, R.string.cyclical_threads_refresh_mode, 0,
 				Preferences.KEY_CYCLICAL_REFRESH);
 		add(context, entries, Screen.FAVORITES, R.string.favorites, R.string.favorites_settings_summary, null);
+		add(context, entries, Screen.FAVORITES, R.string.favorite_folders,
+				R.string.favorite_folders_summary, Preferences.KEY_FAVORITE_FOLDERS);
+		add(context, entries, Screen.FAVORITES, R.string.favorite_folder_manage);
 		add(context, entries, Screen.FAVORITES, R.string.favorites_group_by_board,
 				R.string.favorites_group_by_board_summary, Preferences.KEY_FAVORITES_GROUP_BY_BOARD);
 		add(context, entries, Screen.FAVORITES, R.string.favorites_unread_first,
@@ -713,8 +734,16 @@ public final class SettingsSearchIndex {
 				R.string.attachment_gallery_summary, Preferences.KEY_ATTACHMENT_GALLERY);
 		add(context, entries, Screen.ATTACHMENT_GALLERY, R.string.attachment_gallery_start, 0,
 				Preferences.KEY_ATTACHMENT_GALLERY_START);
+		add(context, entries, Screen.ATTACHMENT_GALLERY, R.string.attachment_gallery_downloads_view, 0,
+				Preferences.KEY_ATTACHMENT_GALLERY_DOWNLOADS_VIEW);
+		add(context, entries, Screen.ATTACHMENT_GALLERY, R.string.attachment_gallery_show_cached_media,
+				R.string.attachment_gallery_show_cached_media_summary, Preferences.KEY_ATTACHMENT_GALLERY_CACHED_MEDIA);
 		add(context, entries, Screen.ATTACHMENT_GALLERY, R.string.attachment_gallery_attach_side, 0,
 				Preferences.KEY_ATTACHMENT_GALLERY_ATTACH_SIDE);
+		add(context, entries, Screen.ATTACHMENT_GALLERY, R.string.attachment_gallery_cache_size, 0,
+				Preferences.KEY_ATTACHMENT_THUMBNAILS_CACHE_SIZE);
+		add(context, entries, Screen.ATTACHMENT_GALLERY, R.string.attachment_gallery_clear_cache,
+				R.string.attachment_gallery_clear_cache_summary, null);
 		add(context, entries, Screen.THREAD_FAB, R.string.thread_fab_menu,
 				R.string.thread_fab_menu_summary, Preferences.KEY_THREAD_FAB_MENU);
 		add(context, entries, Screen.THREAD_FAB, R.string.thread_fab_custom_order, R.string.thread_fab_order_summary,
