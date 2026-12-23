@@ -35,6 +35,7 @@ import androidx.fragment.app.FragmentManager;
 import com.mishiranu.dashchan.R;
 import com.mishiranu.dashchan.content.Preferences;
 import com.mishiranu.dashchan.content.model.FileHolder;
+import com.mishiranu.dashchan.content.CachedMedia;
 import com.mishiranu.dashchan.content.security.SecureDialog;
 import com.mishiranu.dashchan.graphics.DecoderDrawable;
 import com.mishiranu.dashchan.ui.gallery.GalleryOverlay;
@@ -147,6 +148,7 @@ public final class AttachmentSelectionReview extends DialogFragment implements P
 		foot.addView(attach,new FrameLayout.LayoutParams(-2,-2,(right?Gravity.RIGHT:Gravity.LEFT)|Gravity.CENTER_VERTICAL));
 		root.addView(foot,-1,-2);
 		dialog.setContentView(root);
+		com.mishiranu.dashchan.widget.PredictiveBackMotion.installDialogDismissal(dialog);
 		dialog.setOnKeyListener((d,key,event)->{
 			int step=key==KeyEvent.KEYCODE_DPAD_RIGHT?1:key==KeyEvent.KEYCODE_DPAD_LEFT?-1:0;
 			if(step==0||!pager.hasFocus())return false;
@@ -199,11 +201,21 @@ public final class AttachmentSelectionReview extends DialogFragment implements P
 		final PhotoView image; final TextView status;
 		String uri; boolean detailed; int generation;
 		Future<?> task; CancellationSignal signal; DecoderDrawable region;
-		Page(Context c,int ink){super(c);image=new PhotoView(c,null);image.setSwipeToCloseEnabled(false);addView(image,-1,-1);
-			status=new TextView(c);InterfaceAppearance.mediaCaption(status);status.setTextColor(ink);
-			status.setGravity(Gravity.CENTER);addView(status,new LayoutParams(-1,-2,Gravity.CENTER));}
+		Page(Context context, int ink) {
+			super(context);
+			image = new PhotoView(context, null);
+			image.setSwipeToCloseEnabled(false);
+			addView(image, -1, -1);
+			status = new TextView(context);
+			InterfaceAppearance.mediaCaption(status);
+			status.setTextColor(ink);
+			status.setGravity(Gravity.CENTER);
+			status.setText(R.string.attachment_gallery_preview_unavailable);
+			status.setVisibility(View.GONE);
+			addView(status, new LayoutParams(-1, -2, Gravity.CENTER));
+		}
 		void cancel(){generation++;if(signal!=null)signal.cancel();if(task!=null)task.cancel(true);task=null;signal=null;}
-		void clear(){cancel();image.recycle();if(region!=null)region.recycle();region=null;uri=null;detailed=false;status.setText(null);}
+		void clear(){cancel();image.recycle();if(region!=null)region.recycle();region=null;uri=null;detailed=false;status.setVisibility(View.GONE);}
 	}
 	@Override public View onCreateView(ViewGroup parent){return new Page(parent.getContext(),colors.onSurface);}
 	@Override public PhotoView getPhotoView(View page){return ((Page)page).image;}
@@ -236,6 +248,7 @@ public final class AttachmentSelectionReview extends DialogFragment implements P
 		} else {
 			page.clear();
 		}
+		page.status.setVisibility(View.GONE);
 		page.uri = key;
 		page.detailed = detailed;
 		Context app = page.getContext().getApplicationContext();
@@ -250,13 +263,15 @@ public final class AttachmentSelectionReview extends DialogFragment implements P
 			try{
 				Uri uri=Uri.parse(key);Bitmap b;
 				if(video){
-					b=AttachmentGalleryFragment.readContentThumbnail(app,uri,size,signal);
+					b = AttachmentGalleryFragment.readContentThumbnail(app, uri, size, true, signal, null);
 					if(b!=null)drawable=new BitmapDrawable(app.getResources(),b);
 				}else{
 					Bundle edit=row.getBundle("edit");FileHolder fh;
 					if(edit!=null){AttachmentGalleryPreview.accessibleType(app,uri);
 						File file=AttachmentGalleryStage.file(app,stageSession,edit.getString("hash"));fh=file!=null?FileHolder.obtain(file):null;}
-					else fh=FileHolder.obtainForStreaming(uri);
+					else if ("file".equals(uri.getScheme())) {
+						File local = CachedMedia.attachmentFile(uri); fh = local != null ? FileHolder.obtain(local) : null;
+					} else fh=FileHolder.obtainForStreaming(uri);
 					signal.throwIfCanceled();
 					b=fh!=null?fh.readImageBitmap(size,true,false):null;
 					if(b!=null){
@@ -276,7 +291,7 @@ public final class AttachmentSelectionReview extends DialogFragment implements P
 				}
 				page.task=null;
 				if(result==null){
-					if(!page.image.hasImage()&&!video)page.status.setText(R.string.attachment_gallery_preview_unavailable);
+					if (!page.image.hasImage() && !video) page.status.setVisibility(View.VISIBLE);
 					return;
 				}
 				page.image.recycle();
@@ -285,7 +300,7 @@ public final class AttachmentSelectionReview extends DialogFragment implements P
 				if (page.region != null) page.region.setEnabled(index == i);
 				boolean hasAlpha = page.region != null ? page.region.hasAlpha()
 						: result instanceof BitmapDrawable bitmap && bitmap.getBitmap().hasAlpha();
-				page.status.setText(null);
+				page.status.setVisibility(View.GONE);
 				page.image.setImage(result, hasAlpha, false, false);
 			});
 		});
@@ -304,7 +319,7 @@ public final class AttachmentSelectionReview extends DialogFragment implements P
 		preparing=playback.submit(()->{
 			AttachmentGalleryPreview.Source source;
 			try{source=AttachmentGalleryPreview.prepare(app,sess,new AttachmentGalleryMedia.Item(Uri.parse(k),
-					name,null,null,0,true,0,0,0,-1),row.getBundle("edit"));}
+					name,null,null,0,true,0,0,0,-1,0,0),row.getBundle("edit"));}
 			catch(IOException|RuntimeException e){source=null;}
 			final AttachmentGalleryPreview.Source ready=source;
 			ui.post(()->{

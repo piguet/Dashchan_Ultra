@@ -3,6 +3,22 @@
 	<string name="attachment_gallery">Галерея вложений</string>
 	<string name="attachment_gallery_use">Использовать галерею вложений</string>
 	<string name="attachment_gallery_start">Открывать при запуске</string>
+	<string name="attachment_gallery_downloads_view">Вид папки загрузок</string>
+	<string name="attachment_gallery_downloads_view_all">Общий список</string>
+	<string name="attachment_gallery_downloads_view_folders">По папкам</string>
+	<string name="attachment_gallery_cache_size">Размер кэша миниатюр</string>
+	<string name="attachment_gallery_clear_cache">Очистить кэш миниатюр</string>
+	<string name="attachment_gallery_clear_cache_summary">Удаление сохранённых миниатюр галереи вложений.</string>
+	<string name="attachment_gallery_cache_cleared">Кэш миниатюр очищен</string>
+	<string name="attachment_gallery_cache_clear_failed">Не удалось очистить кэш миниатюр</string>
+	<string name="attachment_gallery_folder_a11y">Папка: %1$s</string>
+	<string name="attachment_gallery_folder_no_media">Нет медиа</string>
+	<plurals name="attachment_gallery_folder_count">
+		<item quantity="one">%d папка</item>
+		<item quantity="few">%d папки</item>
+		<item quantity="many">%d папок</item>
+		<item quantity="other">%d папки</item>
+	</plurals>
 	<string name="attachment_gallery_attach_side">Положение кнопки «Прикрепить»</string>
 	<string name="attachment_gallery_last_album">Последний альбом</string>
 	<string name="attachment_gallery_downloads">Папка загрузок</string>
@@ -33,6 +49,8 @@
 	<string name="attachment_gallery_video_off">Предпросмотр видео выключен</string>
 	<string name="attachment_gallery_preview_unavailable">Не удалось открыть предпросмотр</string>
 	<string name="attachment_gallery_format_unavailable">На этой доске такой формат не поддерживается</string>
+	<string name="attachment_gallery_show_cached_media">Показывать кэш медиа</string>
+	<string name="attachment_gallery_show_cached_media_summary">Добавлять альбом с ранее загруженными изображениями и видео.</string>
 	<string name="attachment_gallery_all_media">Все медиа</string>
 	<string name="attachment_gallery_all_videos">Все видео</string>
 	<string name="attachment_gallery_expand">Развернуть галерею</string>

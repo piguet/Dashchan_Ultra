@@ -19,6 +19,7 @@ CLASS_MARKERS = (
     "TTL_MS",
     "resetAccess",
     "clearStoredClearance",
+    "clearOnChallenge",
     "cookieStatus",
     "userAgentStatus",
     "storeCookies",
@@ -26,11 +27,15 @@ CLASS_MARKERS = (
 
 MARKERS = (
     ("src/com/mishiranu/dashchan/chan/arhivach/ArhivachChanPerformer.java",
-     ('ArhivachBrowserSession.log("native_request', 'clearStoredClearance("http_403")')),
+     ('ArhivachBrowserSession.log("native_request', 'ArhivachBrowserSession.clearOnChallenge(')),
     ("src/com/mishiranu/dashchan/ui/BrowserFragment.java",
      ("ArhivachBrowserSession.storeCookies", "ArhivachBrowserSession.isSite")),
     ("src/com/mishiranu/dashchan/ui/navigator/PageFragment.java",
-     ("menu_arhivach_open_browser", "menu_arhivach_reset_access", "retryArhivachPage")),
+     ("menu_arhivach_open_browser", "menu_arhivach_reset_access", "openReadVerification", "SiteAccessAction.reset")),
+    ("src/com/mishiranu/dashchan/ui/navigator/page/ArhivachTagPickerFragment.java",
+     ("openTagVerification", "restoreTagRequest", "model.consume(token, owner, null)")),
+    ("src/com/mishiranu/dashchan/ui/navigator/page/ThreadsPage.java",
+     ("initRequest.verified.number()", "initRequest.verified.append()")),
     ("src/com/mishiranu/dashchan/util/WebViewUtils.java",
      ("ArhivachBrowserSession.clearStoredClearance",)),
 )

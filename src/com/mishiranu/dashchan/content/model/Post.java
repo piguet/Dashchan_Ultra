@@ -10,7 +10,11 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.LinkedHashSet;
+import java.util.Objects;
+import java.util.Set;
 
 public final class Post implements Comparable<Post> {
 	public interface Attachment {
@@ -136,6 +140,8 @@ public final class Post implements Comparable<Post> {
 		int BUMP_LIMIT_REACHED = 0x00000200;
 		int AI_GENERATED = 0x00000400;
 		int DELETABLE = 0x00000800;
+		int ARHIVACH_DELETED = 0x00001000;
+		int ARHIVACH_HIDDEN_MEDIA = 0x00002000;
 	}
 
 	public final PostNumber number;
@@ -151,6 +157,7 @@ public final class Post implements Comparable<Post> {
 	public final String capcode;
 	public final String email;
 	public final List<Attachment> attachments;
+	public final List<Integer> soyjakPendingMediaPositions;
 	public final List<Icon> icons;
 	public final Vote vote;
 	public final String e444Data;
@@ -178,7 +185,8 @@ public final class Post implements Comparable<Post> {
 	private Post(PostNumber number, boolean deleted, int flags, long timestamp,
 			String subject, String comment, String commentMarkup,
 			String name, String identifier, String tripcode, String capcode, String email,
-			List<Attachment> attachments, List<Icon> icons, Vote vote, String e444Data) {
+			List<Attachment> attachments, List<Integer> soyjakPendingMediaPositions,
+			List<Icon> icons, Vote vote, String e444Data) {
 		this.number = number;
 		this.deleted = deleted;
 		this.flags = flags;
@@ -192,9 +200,21 @@ public final class Post implements Comparable<Post> {
 		this.capcode = capcode;
 		this.email = email;
 		this.attachments = attachments;
+		this.soyjakPendingMediaPositions = copyPendingMediaPositions(soyjakPendingMediaPositions, attachments.size());
 		this.icons = icons;
 		this.vote = vote;
 		this.e444Data = e444Data;
+	}
+
+	private static List<Integer> copyPendingMediaPositions(List<Integer> positions, int attachmentCount) {
+		if (positions.isEmpty()) return Collections.emptyList();
+		int end = attachmentCount + positions.size();
+		int previous = -1;
+		for (int position : positions) {
+			if (position <= previous || position >= end) return Collections.emptyList();
+			previous = position;
+		}
+		return List.copyOf(positions);
 	}
 
 	public boolean isSage() {
@@ -245,6 +265,15 @@ public final class Post implements Comparable<Post> {
 		return isAIGenerated();
 	}
 
+	// This is an archive marker, independent of local deletion / cleanup.
+	public boolean isArhivachDeleted() {
+		return FlagUtils.get(flags, Flags.ARHIVACH_DELETED);
+	}
+
+	public boolean hasArhivachHiddenMedia() {
+		return FlagUtils.get(flags, Flags.ARHIVACH_HIDDEN_MEDIA);
+	}
+
 	public boolean isDeletable() {
 		return FlagUtils.get(flags, Flags.DELETABLE);
 	}
@@ -252,6 +281,30 @@ public final class Post implements Comparable<Post> {
 	@Override
 	public int compareTo(Post another) {
 		return number.compareTo(another.number);
+	}
+
+	/** Applies moderation changes from visible HTML while preserving the cached post and known file metadata. */
+	public Post mergeRecoveredSoyjakMedia(Post incoming) {
+		if (soyjakPendingMediaPositions.isEmpty() && incoming.soyjakPendingMediaPositions.isEmpty()) return this;
+		HashMap<Uri, Attachment.File> knownFiles = new HashMap<>();
+		for (Attachment attachment : attachments) {
+			if (attachment instanceof Attachment.File file && file.fileUri != null) {
+				knownFiles.put(file.fileUri, file);
+			}
+		}
+		ArrayList<Attachment> merged = new ArrayList<>(incoming.attachments.size());
+		for (Attachment attachment : incoming.attachments) {
+			if (attachment instanceof Attachment.File file && file.fileUri != null) {
+				attachment = knownFiles.getOrDefault(file.fileUri, file);
+			}
+			merged.add(attachment);
+		}
+		if (attachments.equals(merged) && soyjakPendingMediaPositions.equals(incoming.soyjakPendingMediaPositions)) {
+			return this;
+		}
+		return new Post(number, deleted, flags, timestamp, subject, comment, commentMarkup,
+				name, identifier, tripcode, capcode, email, merged, incoming.soyjakPendingMediaPositions,
+				icons, vote, e444Data);
 	}
 
 	public void serialize(JsonSerial.Writer writer) throws IOException {
@@ -269,6 +322,80 @@ public final class Post implements Comparable<Post> {
 			serialize(writer, false, chanName);
 			another.serialize(anotherWriter, false, chanName);
 			return Arrays.equals(writer.build(), anotherWriter.build());
+		}
+	}
+
+	/** Diagnostic categories only; callers invoke this after content comparison, during an archive capture. */
+	public Set<String> arhivachDifferenceCategories(Post old) {
+		Set<String> changed = new LinkedHashSet<>();
+		if (!Objects.equals(comment, old.comment)) {
+			changed.add("comment_html");
+			if (!Objects.equals(StringUtils.clearHtml(comment), StringUtils.clearHtml(old.comment))) changed.add("visible_text");
+		}
+		if (!Objects.equals(commentMarkup, old.commentMarkup)) changed.add("comment_markup");
+		if (!Objects.equals(subject, old.subject)) changed.add("subject");
+		if (timestamp != old.timestamp) changed.add("timestamp");
+		if (isArhivachDeleted() != old.isArhivachDeleted()) changed.add("archive_deleted");
+		if (hasArhivachHiddenMedia() != old.hasArhivachHiddenMedia()) changed.add("archive_hidden_media");
+		int ordinaryFlags = ~(Flags.DELETABLE | Flags.ARHIVACH_DELETED | Flags.ARHIVACH_HIDDEN_MEDIA);
+		if ((flags & ordinaryFlags) != (old.flags & ordinaryFlags)) changed.add("flags");
+		if (!Objects.equals(name, old.name) || !Objects.equals(identifier, old.identifier)
+				|| !Objects.equals(tripcode, old.tripcode) || !Objects.equals(capcode, old.capcode)
+				|| !Objects.equals(email, old.email)) changed.add("author_fields");
+		if (!Objects.equals(e444Data, old.e444Data) || !soyjakPendingMediaPositions.equals(old.soyjakPendingMediaPositions)) {
+			changed.add("other_fields");
+		}
+		if (icons.size() != old.icons.size()) changed.add("icons");
+		for (int i = 0; i < Math.min(icons.size(), old.icons.size()); i++) {
+			Icon a = icons.get(i), b = old.icons.get(i);
+			if (!Objects.equals(a.uri, b.uri) || !Objects.equals(a.title, b.title)) changed.add("icons");
+		}
+		if (attachments.size() != old.attachments.size()) changed.add("attachment_count");
+		if (attachments.size() == old.attachments.size() && attachments.size() > 1) {
+			ArrayList<Uri> a = attachmentIdentities(attachments), b = attachmentIdentities(old.attachments);
+			if (!a.equals(b)) {
+				HashMap<Uri, Integer> counts = new HashMap<>();
+				for (Uri uri : a) counts.merge(uri, 1, Integer::sum);
+				for (Uri uri : b) counts.merge(uri, -1, Integer::sum);
+				if (counts.values().stream().allMatch(count -> count == 0)) changed.add("attachment_order");
+			}
+		}
+		for (int i = 0; i < Math.min(attachments.size(), old.attachments.size()); i++) {
+			Attachment a = attachments.get(i), b = old.attachments.get(i);
+			if (a instanceof Attachment.File f && b instanceof Attachment.File g) {
+				compareDiagnosticUri(changed, "file", f.fileUri, g.fileUri);
+				compareDiagnosticUri(changed, "thumbnail", f.thumbnailUri, g.thumbnailUri);
+				if (f.size != g.size || f.width != g.width || f.height != g.height || f.spoiler != g.spoiler
+						|| !Objects.equals(f.originalName, g.originalName)) changed.add("attachment_properties");
+			} else if (a instanceof Attachment.Embedded f && b instanceof Attachment.Embedded g) {
+				compareDiagnosticUri(changed, "file", f.fileUri, g.fileUri);
+				compareDiagnosticUri(changed, "thumbnail", f.thumbnailUri, g.thumbnailUri);
+				if (!Objects.equals(f.embeddedType, g.embeddedType) || f.contentType != g.contentType
+						|| f.canDownload != g.canDownload || !Objects.equals(f.forcedName, g.forcedName)) changed.add("attachment_properties");
+			} else changed.add("attachment_type");
+		}
+		if (changed.isEmpty()) changed.add("unclassified");
+		return changed;
+	}
+
+	private static ArrayList<Uri> attachmentIdentities(List<Attachment> attachments) {
+		ArrayList<Uri> uris = new ArrayList<>(attachments.size());
+		for (Attachment attachment : attachments) {
+			if (attachment instanceof Attachment.File file) uris.add(file.fileUri != null ? file.fileUri : file.thumbnailUri);
+			else if (attachment instanceof Attachment.Embedded embedded) uris.add(embedded.fileUri);
+		}
+		return uris;
+	}
+
+	private static void compareDiagnosticUri(Set<String> changed, String kind, Uri a, Uri b) {
+		if (Objects.equals(a, b)) return;
+		if (a == null || b == null || !Objects.equals(a.getScheme(), b.getScheme())
+				|| !Objects.equals(a.getEncodedAuthority(), b.getEncodedAuthority())
+				|| !Objects.equals(a.getEncodedPath(), b.getEncodedPath())) changed.add(kind + "_path");
+		if (a != null && b != null) {
+			if (!Objects.equals(a.getEncodedQuery(), b.getEncodedQuery())) changed.add(kind + "_query");
+			if (!Objects.equals(a.getEncodedFragment(), b.getEncodedFragment())) changed.add(kind + "_fragment");
+			if (a.isOpaque() || b.isOpaque()) changed.add(kind + "_uri");
 		}
 	}
 
@@ -313,6 +440,14 @@ public final class Post implements Comparable<Post> {
 		if (e444Data != null) {
 			writer.name("e444Data");
 			writer.value(e444Data);
+		}
+		if (!soyjakPendingMediaPositions.isEmpty()) {
+			writer.name("soyjakPendingMediaPositions");
+			writer.startArray();
+			for (int position : soyjakPendingMediaPositions) {
+				writer.value(position);
+			}
+			writer.endArray();
 		}
 		if (!attachments.isEmpty()) {
 			writer.name("attachments");
@@ -423,6 +558,7 @@ public final class Post implements Comparable<Post> {
 		String capcode = "";
 		String email = "";
 		List<Attachment> attachments = Collections.emptyList();
+		List<Integer> soyjakPendingMediaPositions = Collections.emptyList();
 		List<Icon> icons = Collections.emptyList();
 		Vote vote = null;
 		String e444Data = null;
@@ -471,6 +607,14 @@ public final class Post implements Comparable<Post> {
 				}
 				case "email": {
 					email = reader.nextString();
+					break;
+				}
+				case "soyjakPendingMediaPositions": {
+					reader.startArray();
+					soyjakPendingMediaPositions = new ArrayList<>();
+					while (!reader.endStruct()) {
+						soyjakPendingMediaPositions.add(reader.nextInt());
+					}
 					break;
 				}
 				case "attachments": {
@@ -623,7 +767,8 @@ public final class Post implements Comparable<Post> {
 			}
 		}
 		return new Post(number, deleted, flags, timestamp, subject, comment, commentMarkup,
-				name, identifier, tripcode, capcode, email, attachments, icons, vote, e444Data);
+				name, identifier, tripcode, capcode, email, attachments, soyjakPendingMediaPositions,
+				icons, vote, e444Data);
 	}
 
 	public static final class Builder {
@@ -639,6 +784,7 @@ public final class Post implements Comparable<Post> {
 		public String capcode;
 		public String email;
 		public List<Attachment> attachments;
+		public List<Integer> soyjakPendingMediaPositions = Collections.emptyList();
 		public List<Icon> icons;
 		public Vote vote;
 		public String e444Data;
@@ -735,6 +881,11 @@ public final class Post implements Comparable<Post> {
 			return FlagUtils.get(flags, Flags.DELETABLE);
 		}
 
+		public void setArhivachDeleted(boolean hasMedia) {
+			flags = FlagUtils.set(flags, Flags.ARHIVACH_DELETED, true);
+			flags = FlagUtils.set(flags, Flags.ARHIVACH_HIDDEN_MEDIA, hasMedia);
+		}
+
 		public void setDeletable(boolean deletable) {
 			flags = FlagUtils.set(flags, Flags.DELETABLE, deletable);
 		}
@@ -761,7 +912,8 @@ public final class Post implements Comparable<Post> {
 				icons = Collections.emptyList();
 			}
 			return new Post(number, deleted, flags, timestamp, subject, comment, commentMarkup,
-					name, identifier, tripcode, capcode, email, attachments, icons, vote, e444Data);
+					name, identifier, tripcode, capcode, email, attachments, soyjakPendingMediaPositions,
+					icons, vote, e444Data);
 		}
 	}
 }

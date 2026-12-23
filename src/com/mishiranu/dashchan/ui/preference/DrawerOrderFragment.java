@@ -90,6 +90,7 @@ public class DrawerOrderFragment extends PreferenceFragment {
 		order.clear();
 		order.addAll(Preferences.isDrawerCustomOrderEnabled()
 				? Preferences.getDrawerSectionOrder() : Preferences.getDefaultDrawerSectionOrder());
+		order.removeIf(section -> !section.isAvailable());
 		addCheck(true, Preferences.KEY_DRAWER_CUSTOM_ORDER, false, R.string.drawer_custom_order,
 				R.string.drawer_section_order_summary).setOnAfterChangeListener(p -> refreshPreferences());
 		for (DrawerSection section : order) addPreference(new SectionPreference(section), false);
@@ -122,7 +123,7 @@ public class DrawerOrderFragment extends PreferenceFragment {
 		String[] entries = new String[order.size()];
 		for (int i = 0; i < order.size(); i++) entries[i] = (i + 1) + ". " + getString(order.get(i).titleResId);
 		if (positionDialog != null) positionDialog.dismiss();
-		positionDialog = MotionDialogBuilder.standard(requireContext()).setTitle(section.titleResId)
+		positionDialog = MotionDialogBuilder.standard(requireContext()).withPredictiveDismissal().setTitle(section.titleResId)
 				.setSingleChoiceItems(entries, order.indexOf(section), (dialog, position) -> {
 					int from = order.indexOf(section);
 					if (getView() != null && Preferences.isDrawerCustomOrderEnabled() && from >= 0) {

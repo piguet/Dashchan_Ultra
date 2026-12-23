@@ -96,8 +96,8 @@ public class PhotoView extends View implements ScaleGestureDetector.OnScaleGestu
 	}
 	/** An empty loading page can still present Back; it has no image zoom to preserve. */
 	public boolean isPredictiveMediaAtRest() {
-		return (!hasImage() || !isZoomed()) && !isScaling() && !isClosingTouchMode()
-				&& !isDragging && flingRunnable == null && modernZoomAnimator == null && initialScalingAnimator == null
+		return !isScaling() && !isClosingTouchMode() && !isDragging && flingRunnable == null
+				&& modernZoomAnimator == null && animatedScaleRunnable == null && initialScalingAnimator == null
 				&& animatedRestoreSwipeRunnable == null;
 	}
 	/** Render-only matrix: leave the gesture/zoom matrix intact. */
@@ -133,10 +133,11 @@ public class PhotoView extends View implements ScaleGestureDetector.OnScaleGestu
 		}
 	}
 	public void finishGalleryPresentation() {
+		cancelAnimatedScale();
 		if (modernZoomAnimator != null) { modernZoomAnimator.cancel(); modernZoomAnimator = null; }
-		if (animatedRestoreSwipeRunnable != null && animatedRestoreSwipeRunnable.modernAnimator != null) {
-			// Recovery owns both the image offset and the swipe scrim until settled.
-			if (!animatedRestoreSwipeRunnable.finish) animatedRestoreSwipeRunnable.applyModern(1f);
+		if (animatedRestoreSwipeRunnable != null && !animatedRestoreSwipeRunnable.finish) {
+			// Both recovery paths must relinquish the gesture before the next DOWN.
+			animatedRestoreSwipeRunnable.finishRecovery();
 			cancelRestoreVerticalSwipe(false);
 		}
 		Object owner = getTag(R.id.gallery_motion_owner);
@@ -166,6 +167,7 @@ public class PhotoView extends View implements ScaleGestureDetector.OnScaleGestu
 
 	private TouchMode touchMode = TouchMode.UNDEFINED;
 	private AnimatedRestoreSwipeRunnable animatedRestoreSwipeRunnable;
+	private AnimatedScaleRunnable animatedScaleRunnable;
 	private ValueAnimator modernZoomAnimator;
 
 	private int activePointerId = INVALID_POINTER_ID;
@@ -250,6 +252,8 @@ public class PhotoView extends View implements ScaleGestureDetector.OnScaleGestu
 	public void recycle() {
 		galleryImageGeneration++;
 		finishGalleryPresentation();
+		cancelFling();
+		isDragging = false;
 		if (drawable != null) {
 			drawable.setCallback(null);
 			unscheduleDrawable(drawable);
@@ -478,6 +482,7 @@ public class PhotoView extends View implements ScaleGestureDetector.OnScaleGestu
 		finishGalleryPresentation();
 		cancelRestoreVerticalSwipe(false);
 		cancelFling();
+		isDragging = false;
 	}
 
 	@Override
@@ -683,7 +688,11 @@ public class PhotoView extends View implements ScaleGestureDetector.OnScaleGestu
 				+ " media=" + (dimensions != null ? dimensions.x + "x" + dimensions.y : "none")
 				+ " scale=" + getScale() + " initial=" + initialScale
 				+ " min=" + minimumScale + " max=" + maximumScale + " double_tap=" + doubleTapScale
-				+ " fit=" + fitScreen + " scaling=" + isScaling() + " zoomed=" + isZoomed();
+				+ " fit=" + fitScreen + " scaling=" + isScaling() + " zoomed=" + isZoomed()
+				+ " dragging=" + isDragging + " fling=" + (flingRunnable != null) + " closing=" + isClosingTouchMode()
+				+ " zoomAnimator=" + (modernZoomAnimator != null || animatedScaleRunnable != null)
+				+ " initialAnimator=" + (initialScalingAnimator != null)
+				+ " restore=" + (animatedRestoreSwipeRunnable != null);
 	}
 
 	private boolean swipeToCloseEnabled = true;
@@ -732,6 +741,7 @@ public class PhotoView extends View implements ScaleGestureDetector.OnScaleGestu
 
 	private void cancelFling() {
 		if (flingRunnable != null) {
+			removeCallbacks(flingRunnable);
 			flingRunnable.cancelFling();
 			flingRunnable = null;
 		}
@@ -919,11 +929,14 @@ public class PhotoView extends View implements ScaleGestureDetector.OnScaleGestu
 	}
 
 	private void animateScale(float scale, float focalX, float focalY) {
-		if (!InterfaceMotion.isEnabled() || listener == null || !listener.isPhotoMotionEnabled(this)) {
-			post(new AnimatedScaleRunnable(scale, focalX, focalY)); return;
-		}
+		cancelAnimatedScale();
 		if (modernZoomAnimator != null) modernZoomAnimator.cancel();
 		cancelFling();
+		if (!InterfaceMotion.isEnabled() || listener == null || !listener.isPhotoMotionEnabled(this)) {
+			animatedScaleRunnable = new AnimatedScaleRunnable(scale, focalX, focalY);
+			post(animatedScaleRunnable);
+			return;
+		}
 		Matrix start = new Matrix(transformMatrix);
 		float from = getScale();
 		ValueAnimator animator = ValueAnimator.ofFloat(from, scale);
@@ -952,6 +965,13 @@ public class PhotoView extends View implements ScaleGestureDetector.OnScaleGestu
 		animator.start();
 	}
 
+	private void cancelAnimatedScale() {
+		if (animatedScaleRunnable != null) {
+			removeCallbacks(animatedScaleRunnable);
+			animatedScaleRunnable = null;
+		}
+	}
+
 	private class AnimatedScaleRunnable implements Runnable {
 		private static final int ZOOM_DURATION = 200;
 
@@ -971,6 +991,7 @@ public class PhotoView extends View implements ScaleGestureDetector.OnScaleGestu
 
 		@Override
 		public void run() {
+			if (animatedScaleRunnable != this) return;
 			float t = (float) (SystemClock.elapsedRealtime() - startTime) / ZOOM_DURATION;
 			boolean post = true;
 			if (t >= 1f) {
@@ -985,7 +1006,7 @@ public class PhotoView extends View implements ScaleGestureDetector.OnScaleGestu
 			checkMatrixBoundsAndInvalidate();
 			if (post) {
 				postOnAnimation(this);
-			}
+			} else if (animatedScaleRunnable == this) animatedScaleRunnable = null;
 		}
 	}
 
@@ -1050,6 +1071,17 @@ public class PhotoView extends View implements ScaleGestureDetector.OnScaleGestu
 			if (animatedRestoreSwipeRunnable == this) animatedRestoreSwipeRunnable = null;
 			if (finish && listener != null) listener.onCloseAnimationFinished(PhotoView.this);
 		}
+		void finishRecovery() {
+			if (modernAnimator != null) applyModern(1f);
+			else {
+				transformMatrix.postTranslate(0f, deltaY - lastDeltaY);
+				lastDeltaY = deltaY;
+				touchMode = TouchMode.COMMON;
+				isDragging = false;
+				checkMatrixBoundsAndInvalidate();
+				notifyVerticalSwipe(0f, true);
+			}
+		}
 		void applyModern(float progress) {
 			if (modernEnded || animatedRestoreSwipeRunnable != this) return;
 			if (!InterfaceMotion.isEnabled()) { progress = 1f; }
@@ -1073,6 +1105,7 @@ public class PhotoView extends View implements ScaleGestureDetector.OnScaleGestu
 
 		@Override
 		public void run() {
+			if (animatedRestoreSwipeRunnable != this) return;
 			float t = (float) (SystemClock.elapsedRealtime() - startTime) / duration;
 			boolean post = true;
 			if (t >= 1f) {
@@ -1093,6 +1126,11 @@ public class PhotoView extends View implements ScaleGestureDetector.OnScaleGestu
 					notifyVerticalSwipe(this.deltaY - deltaY, true);
 				}
 			} else {
+				if (animatedRestoreSwipeRunnable == this) animatedRestoreSwipeRunnable = null;
+				if (!finish) {
+					touchMode = TouchMode.COMMON;
+					isDragging = false;
+				}
 				checkMatrixBoundsAndInvalidate();
 				if (!finish) {
 					notifyVerticalSwipe(0f, true);
@@ -1142,7 +1180,9 @@ public class PhotoView extends View implements ScaleGestureDetector.OnScaleGestu
 
 		@Override
 		public void run() {
+			if (flingRunnable != this) return;
 			if (scroller.isFinished()) {
+				flingRunnable = null;
 				return;
 			}
 			if (scroller.computeScrollOffset()) {
@@ -1152,8 +1192,12 @@ public class PhotoView extends View implements ScaleGestureDetector.OnScaleGestu
 				notifyTransformChangedAndInvalidate();
 				currentX = newX;
 				currentY = newY;
-				postOnAnimation(this);
+				if (flingRunnable == this && !scroller.isFinished()) {
+					postOnAnimation(this);
+					return;
+				}
 			}
+			if (flingRunnable == this) flingRunnable = null;
 		}
 	}
 
@@ -1345,6 +1389,7 @@ public class PhotoView extends View implements ScaleGestureDetector.OnScaleGestu
 			}
 			case MotionEvent.ACTION_CANCEL: {
 				if (isDragging && isClosingTouchMode()) startRestoreVerticalSwipe(checkMatrixBounds(), false, 0f);
+				isDragging = false;
 				if (velocityTracker != null) {
 					velocityTracker.recycle();
 					velocityTracker = null;
@@ -1393,6 +1438,7 @@ public class PhotoView extends View implements ScaleGestureDetector.OnScaleGestu
 						}
 					}
 				}
+				isDragging = false;
 				if (velocityTracker != null) {
 					velocityTracker.recycle();
 					velocityTracker = null;

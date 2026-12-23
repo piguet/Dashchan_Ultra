@@ -21,6 +21,7 @@ import com.mishiranu.dashchan.content.push.ReplyPushManager;
 import com.mishiranu.dashchan.content.service.BackgroundWatcherWorker;
 import com.mishiranu.dashchan.content.security.AppSecurity;
 import com.mishiranu.dashchan.content.security.PrivacyReset;
+import com.mishiranu.dashchan.ui.posting.AttachmentGalleryThumbnailCache;
 import com.mishiranu.dashchan.util.IOUtils;
 import com.mishiranu.dashchan.util.Logger;
 import com.mishiranu.dashchan.util.PerformanceDiagnostics;
@@ -94,6 +95,7 @@ public class MainApplication extends Application {
 			WebView.setDataDirectorySuffix(processSuffix);
 		}
 		if (checkProcess("security")) return;
+		com.mishiranu.dashchan.util.NetworkActivityDiagnostics.install(this, isMainProcess(), super.getCacheDir());
 		if (isMainProcess() || isPrivateBrowserProcess()) AppSecurity.install(this, isMainProcess());
 		if (isMainProcess() || isPrivateBrowserProcess() || checkProcess(PROCESS_TRANSLATION)) {
 			com.mishiranu.dashchan.util.CrashReports.install(this, isMainProcess());
@@ -108,10 +110,12 @@ public class MainApplication extends Application {
 			PerformanceDiagnostics.run("startup.ChanManager", () -> ChanManager.getInstance());
 			PerformanceDiagnostics.run("startup.HttpClient", () -> HttpClient.getInstance());
 			PerformanceDiagnostics.run("startup.CommonDatabase", () -> CommonDatabase.getInstance());
+			DataRetention.install();
 			PerformanceDiagnostics.run("startup.PagesDatabase", () -> PagesDatabase.getInstance());
 			PerformanceDiagnostics.run("startup.ChanDatabase", () -> ChanDatabase.getInstance());
 			PerformanceDiagnostics.run("startup.CacheManager", () -> CacheManager.getInstance());
 			PerformanceDiagnostics.run("startup.loadLibraries", () -> ChanManager.getInstance().loadLibraries());
+			com.mishiranu.dashchan.content.service.WatcherSiteAvailability.install();
 			BackgroundWatcherWorker.restoreSchedule(this);
 			ReplyPushManager.restore(this);
 			cleanupRemovedAutoBump();
@@ -127,7 +131,11 @@ public class MainApplication extends Application {
 	public void onConfigurationChanged(Configuration newConfig) {
 		super.onConfigurationChanged(newConfig);
 		if (securityRecoveryProcess) return;
-		if (isMainProcess()) LocaleManager.getInstance().onConfigurationChanged(newConfig);
+		if (isMainProcess()) {
+			com.mishiranu.dashchan.util.CrashReports.record(
+					com.mishiranu.dashchan.util.CrashReports.Event.CONFIGURATION_CHANGED);
+			LocaleManager.getInstance().onConfigurationChanged(newConfig);
+		}
 	}
 
 	@Override
@@ -135,9 +143,11 @@ public class MainApplication extends Application {
 		super.onTrimMemory(level);
 		if (securityRecoveryProcess) return;
 		if (isMainProcess()) {
+			com.mishiranu.dashchan.util.CrashReports.recordMemoryTrim(level);
 			// PreviewMemoryPolicy owns the single process callback for predictive caches.
 			PostsWindowCache.getInstance().onTrimMemory(level);
 			ImageLoader.getInstance().onTrimMemory(level);
+			AttachmentGalleryThumbnailCache.onTrimMemory(level);
 		}
 	}
 

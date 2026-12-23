@@ -9,6 +9,7 @@ import android.content.Context;
 import android.content.res.Configuration;
 import android.content.res.TypedArray;
 import android.graphics.Canvas;
+import android.graphics.Rect;
 import android.net.Uri;
 import android.text.InputFilter;
 import android.text.InputType;
@@ -41,6 +42,7 @@ import chan.content.ChanPerformer;
 import chan.util.CommonUtils;
 import chan.util.StringUtils;
 import com.mishiranu.dashchan.R;
+import com.mishiranu.dashchan.content.DataRetention;
 import com.mishiranu.dashchan.chan.onechan.OnechanChanConfiguration;
 import com.mishiranu.dashchan.content.ImageLoader;
 import com.mishiranu.dashchan.content.Preferences;
@@ -93,6 +95,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 public class DialogUnit {
@@ -100,12 +103,14 @@ public class DialogUnit {
 
 	public static class StackInstance {
 		private static class AttachmentDialog {
+			public final String chanName;
 			public final List<AttachmentItem> attachmentItems;
 			public final GalleryOverlay.NavigatePostMode navigatePostMode;
 			public final GalleryItem.Set gallerySet;
 
-			private AttachmentDialog(List<AttachmentItem> attachmentItems,
+			private AttachmentDialog(String chanName, List<AttachmentItem> attachmentItems,
 					GalleryOverlay.NavigatePostMode navigatePostMode, GalleryItem.Set gallerySet) {
+				this.chanName = chanName;
 				this.attachmentItems = attachmentItems;
 				this.navigatePostMode = navigatePostMode;
 				this.gallerySet = gallerySet;
@@ -135,6 +140,7 @@ public class DialogUnit {
 
 		private final DialogStack<DialogFactory> dialogStack;
 		private Pair<AttachmentDialog, Dialog> attachmentDialog;
+		private Runnable retryAttachmentGridPreviews;
 		private Pair<PostNumber, Dialog> postContextMenu;
 		private final Set<AttachmentItem.HiddenImageKey> revealedImages = new HashSet<>();
 
@@ -286,7 +292,7 @@ public class DialogUnit {
 			recyclerView.addItemDecoration(new DividerItemDecoration(recyclerView.getContext(),
 					(c, position) -> c.need(true).horizontal(dividerPadding, dividerPadding)));
 			DialogHolder<T> holder = new DialogHolder<>(adapter, provider, recyclerView, progress);
-			if (provider instanceof RepliesDialogProvider) {
+			if (provider instanceof RepliesDialogProvider || provider instanceof SingleDialogProvider) {
 				holder.enableReplySwipe(dialogStack, content);
 			}
 			provider.uiManager.observable().register(holder);
@@ -651,7 +657,9 @@ public class DialogUnit {
 
 			@Override
 			public ThreadDialogProvider create(UiManager uiManager, UiManager.ConfigurationSet configurationSet) {
-				String chanName = configurationSet.chanName;
+				String sourceName = postItem.getChanName();
+				UiManager.ConfigurationSet source = sourceName != null ? configurationSet.forChan(sourceName) : configurationSet;
+				String chanName = source.chanName;
 				Chan chan = Chan.get(chanName);
 				boolean includeOriginalPost = Chan.get(chanName).configuration instanceof OnechanChanConfiguration;
 				if (previewResult == null && errorItem == null && readTask == null && (includeOriginalPost
@@ -670,10 +678,10 @@ public class DialogUnit {
 				};
 				GalleryItem.Set gallerySet = new GalleryItem.Set(false);
 				return new ThreadDialogProvider(uiManager, dialogProvider -> new UiManager
-						.ConfigurationSet(configurationSet.chanName, replyable, dialogProvider,
-						UiManager.PostStateProvider.DEFAULT, gallerySet, configurationSet.fragmentManager,
-						configurationSet.stackInstance, dialogProvider, dialogProvider,
-						false, true, false, false, false, null).copyDisplayStateFrom(configurationSet),
+						.ConfigurationSet(source.chanName, replyable, dialogProvider,
+						UiManager.PostStateProvider.DEFAULT, gallerySet, source.fragmentManager,
+						source.stackInstance, dialogProvider, dialogProvider,
+						false, true, false, false, false, null).copyDisplayStateFrom(source),
 						this, postItem, gallerySet);
 			}
 
@@ -1134,6 +1142,18 @@ public class DialogUnit {
 		}
 	}
 
+	public void retryVisibleAttachmentPreviews(StackInstance stackInstance) {
+		for (View view : stackInstance.dialogStack.getVisibleViews()) {
+			DialogHolder<?> holder = (DialogHolder<?>) view.getTag();
+			UiManager.ConfigurationSet configuration = holder.dialogProvider.configurationSet;
+			if (configuration.hasActiveAttachmentPreviews()) {
+				configuration.contextCacheOnly = true;
+				holder.notifyDataSetChanged();
+			}
+		}
+		if (stackInstance.retryAttachmentGridPreviews != null) stackInstance.retryAttachmentGridPreviews.run();
+	}
+
 	public void updateAdapters(StackInstance stackInstance) {
 		for (View view : stackInstance.dialogStack.getVisibleViews()) {
 			DialogHolder<?> holder = (DialogHolder<?>) view.getTag();
@@ -1150,6 +1170,7 @@ public class DialogUnit {
 			stackInstance.attachmentDialog.second.dismiss();
 			stackInstance.attachmentDialog = null;
 		}
+		stackInstance.retryAttachmentGridPreviews = null;
 		stackInstance.dialogStack.clear();
 	}
 
@@ -1200,7 +1221,7 @@ public class DialogUnit {
 			uiManager.callback().onDialogStackOpen();
 		}
 		if (state.attachmentDialog != null) {
-			showAttachmentsGrid(configurationSet,
+			showAttachmentsGrid(configurationSet.forChan(state.attachmentDialog.chanName),
 					state.attachmentDialog.attachmentItems,
 					state.attachmentDialog.navigatePostMode, state.attachmentDialog.gallerySet);
 		}
@@ -1372,7 +1393,7 @@ public class DialogUnit {
 		AttachmentGridDialog dialog = new AttachmentGridDialog(context, R.style.Theme_Gallery);
 		Context styledContext = dialog.getContext();
 		Pair<StackInstance.AttachmentDialog, Dialog> attachmentDialog = new Pair<>(new StackInstance
-				.AttachmentDialog(attachmentItems, navigatePostMode, gallerySet), dialog);
+				.AttachmentDialog(configurationSet.chanName, attachmentItems, navigatePostMode, gallerySet), dialog);
 		dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
 		dialog.setOnKeyListener((d, keyCode, event) -> {
 			if (keyCode == KeyEvent.KEYCODE_BACK && event.getAction() == KeyEvent.ACTION_DOWN && event.isLongPress()) {
@@ -1410,7 +1431,7 @@ public class DialogUnit {
 			AttachmentView thumbnail = v.getParent() instanceof View
 					? ((View) v.getParent()).findViewById(R.id.thumbnail) : null;
 			if (thumbnail != null && configurationSet.stackInstance.consumeImageTap(item, thumbnail, chan,
-					configurationSet.contextCacheOnly)) return;
+					configurationSet.isAttachmentCacheOnly())) return;
 			GalleryItem.Set visibleGallery = configurationSet.stackInstance.visibleGallery(gallerySet);
 			int imageIndex = visibleGallery.findIndex(item.getPostNumber());
 			for (int i = 0; i < index; i++) {
@@ -1457,12 +1478,13 @@ public class DialogUnit {
 			ViewUtils.makeRoundedCorners(view, (int) ((materialGrid != null
 					? com.mishiranu.dashchan.widget.AppearanceShapes.MEDIUM : 2f) * density + 0.5f), true);
 			AttachmentView attachmentView = view.findViewById(R.id.thumbnail);
+			attachmentView.enableGroupedPreview();
 			TextView textView = view.findViewById(R.id.attachment_info);
 			textView.setBackgroundColor(0xcc222222);
 			textView.setTypeface(ResourceUtils.TYPEFACE_MEDIUM);
 			com.mishiranu.dashchan.widget.InterfaceAppearance.mediaCaption(textView);
 			configurationSet.stackInstance.bindAttachment(attachmentItem, attachmentView, chan, false,
-					attachmentItem.getHiddenImageKey() == null, configurationSet.contextCacheOnly);
+					attachmentItem.getHiddenImageKey() == null, configurationSet.isAttachmentCacheOnly());
 			// This standalone attachment picker keeps its existing style and cache binding.
 			Uri mediaUri = attachmentItem.getFileUri(chan);
 			com.mishiranu.dashchan.widget.VideoThumbnailPreview.bind(attachmentView,
@@ -1524,7 +1546,7 @@ public class DialogUnit {
 				AttachmentView attachmentView = attachmentViews.get(attachmentItem);
 				if (attachmentView != null) {
 					configurationSet.stackInstance.bindAttachment(attachmentItem, attachmentView, chan, false,
-							attachmentItem.getHiddenImageKey() == null, configurationSet.contextCacheOnly);
+							attachmentItem.getHiddenImageKey() == null, configurationSet.isAttachmentCacheOnly());
 				}
 			}
 		};
@@ -1533,14 +1555,38 @@ public class DialogUnit {
 			configurationSet.stackInstance.attachmentDialog = null;
 		}
 		configurationSet.stackInstance.attachmentDialog = attachmentDialog;
+		Set<AttachmentView> pendingGridPreviews = new HashSet<>();
+		if (configurationSet.isAttachmentCacheOnly()) pendingGridPreviews.addAll(attachmentViews.values());
+		Runnable retryVisibleGrid = () -> {
+			if (!configurationSet.hasActiveAttachmentPreviews() || !dialog.isShowing()) return;
+			Rect visible = new Rect();
+			for (Map.Entry<AttachmentItem, AttachmentView> entry : attachmentViews.entrySet()) {
+				AttachmentItem item = entry.getKey();
+				AttachmentView view = entry.getValue();
+				if (pendingGridPreviews.contains(view) && view.isShown() && view.getGlobalVisibleRect(visible)) {
+					pendingGridPreviews.remove(view);
+					if (view.hasImage() || configurationSet.stackInstance.isImageConcealed(item)
+							|| ImageLoader.getInstance().hasRunningNetworkTask(view)) continue;
+					configurationSet.stackInstance.bindAttachment(item, view, chan, false,
+							item.getHiddenImageKey() == null, false);
+				}
+			}
+		};
+		configurationSet.stackInstance.retryAttachmentGridPreviews = () -> {
+			pendingGridPreviews.addAll(attachmentViews.values());
+			scrollView.post(retryVisibleGrid);
+		};
+		scrollView.setOnScrollChangeListener((v, x, y, oldX, oldY) -> retryVisibleGrid.run());
 		uiManager.observable().register(observer);
 		dialog.setOnDismissListener(dialogInterface -> {
 			if (configurationSet.stackInstance.attachmentDialog == attachmentDialog) {
 				configurationSet.stackInstance.attachmentDialog = null;
+				configurationSet.stackInstance.retryAttachmentGridPreviews = null;
 			}
 			uiManager.observable().unregister(observer);
 		});
 		dialog.show();
+		scrollView.post(retryVisibleGrid);
 	}
 
 	public void openAttachmentOrDialog(UiManager.ConfigurationSet configurationSet, View imageView,
@@ -2204,6 +2250,7 @@ public class DialogUnit {
 	private static void startLocalArchiveProcess(FragmentManager fragmentManager,
 			String chanName, String boardName, String threadNumber, String threadTitle, Collection<Post> posts,
 			boolean saveThumbnails, boolean saveFiles, boolean createZip) {
+		if (!DataRetention.allowManualSave(DataRetention.ManualSave.ARCHIVES)) return;
 		LocalArchiveViewModel.Request request = new LocalArchiveViewModel.Request(chanName, boardName,
 				threadNumber, threadTitle, posts, saveThumbnails, saveFiles, createZip);
 		new InstanceDialog(fragmentManager, null, provider -> {

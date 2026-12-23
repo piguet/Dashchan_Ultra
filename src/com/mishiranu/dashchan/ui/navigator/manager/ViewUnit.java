@@ -39,6 +39,7 @@ import chan.util.StringUtils;
 import com.mishiranu.dashchan.R;
 import com.mishiranu.dashchan.chan.onechan.OnechanChanConfiguration;
 import com.mishiranu.dashchan.chan.dvach.DvachChanConfiguration;
+import com.mishiranu.dashchan.content.CacheManager;
 import com.mishiranu.dashchan.content.ImageLoader;
 import com.mishiranu.dashchan.content.Preferences;
 import com.mishiranu.dashchan.content.WallpaperManager;
@@ -46,6 +47,7 @@ import com.mishiranu.dashchan.content.model.AttachmentItem;
 import com.mishiranu.dashchan.content.model.Post;
 import com.mishiranu.dashchan.content.model.PostItem;
 import com.mishiranu.dashchan.content.model.PostNumber;
+import com.mishiranu.dashchan.content.storage.SoyjakPendingMediaStorage;
 import com.mishiranu.dashchan.graphics.ColorScheme;
 import com.mishiranu.dashchan.text.style.LinkSpan;
 import com.mishiranu.dashchan.text.style.LightSpan;
@@ -66,6 +68,7 @@ import com.mishiranu.dashchan.util.OpaqueColors;
 import com.mishiranu.dashchan.widget.OnechanCardFooter;
 import com.mishiranu.dashchan.widget.PostLinearLayout;
 import com.mishiranu.dashchan.widget.PostMarksColorProvider;
+import com.mishiranu.dashchan.widget.SoyjakPendingMediaNotice;
 import com.mishiranu.dashchan.widget.ThemeEngine;
 import com.mishiranu.dashchan.widget.ThreadDescriptionView;
 import java.lang.ref.WeakReference;
@@ -336,6 +339,38 @@ public class ViewUnit {
 
 	public void bindThreadView(RecyclerView.ViewHolder viewHolder,
 			PostItem postItem, UiManager.ConfigurationSet configurationSet, String sourceLabel) {
+		bindThreadView(viewHolder, postItem, configurationSet, sourceLabel, null);
+	}
+
+	// Use only the already rendered preview. Never recover hidden text from raw markup.
+	private static CharSequence archiveMatch(CharSequence value, String query) {
+		if (StringUtils.isEmpty(value) || StringUtils.isEmpty(query) || query.trim().isEmpty()) return value;
+		if (value instanceof android.text.Spanned && ((android.text.Spanned) value)
+				.getSpans(0, value.length(), Object.class).length > 0) return value;
+		java.util.Locale locale = java.util.Locale.getDefault();
+		String normalized = value.toString().toLowerCase(locale);
+		String needle = query.toLowerCase(locale);
+		if (normalized.length() != value.length() || needle.length() != query.length()) return value;
+		int hit = normalized.indexOf(needle);
+		if (hit < 0) return value;
+		int start = 0;
+		if (hit > 36) {
+			java.text.BreakIterator words = java.text.BreakIterator.getWordInstance(locale);
+			words.setText(value.toString());
+			int boundary = words.following(hit - 24);
+			start = boundary > 0 && boundary <= hit ? boundary : hit;
+		}
+		SpannableStringBuilder result = new SpannableStringBuilder();
+		if (start > 0) result.append("… ");
+		int first = result.length() + hit - start;
+		result.append(value, start, value.length());
+		result.setSpan(new android.text.style.StyleSpan(android.graphics.Typeface.BOLD),
+				first, first + query.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+		return result;
+	}
+
+	public void bindThreadView(RecyclerView.ViewHolder viewHolder, PostItem postItem,
+			UiManager.ConfigurationSet configurationSet, String sourceLabel, String archivePreviewQuery) {
 		Context context = uiManager.getContext();
 		ColorScheme colorScheme = ThemeEngine.getColorScheme(context);
 		ThreadViewHolder holder = (ThreadViewHolder) viewHolder;
@@ -352,9 +387,10 @@ public class ViewUnit {
 		boolean translated = configurationSet.showTranslatedComments &&
 				postItem.hasTranslatedComment(configurationSet.translationKey);
 		String subject = postItem.getSubject(translated);
+		if (translated || !"arhivach".equals(configurationSet.chanName)) archivePreviewQuery = null;
 		if (!StringUtils.isEmpty(subject)) {
 			holder.subject.setVisibility(View.VISIBLE);
-			holder.subject.setText(subject);
+			holder.subject.setText(archiveMatch(subject, archivePreviewQuery));
 		} else {
 			holder.subject.setVisibility(View.GONE);
 		}
@@ -363,10 +399,19 @@ public class ViewUnit {
 		CharSequence comment = postItem.getThreadCommentShort(parentWidth, holder.comment.getTextSize(), 8,
 				translated);
 		colorScheme.apply(postItem.getThreadCommentShortSpans(translated));
+		// Only the list/card preview. Do not remove similar prefixes, markup,
+		// the original comment used for search, or translated text.
+		if (!translated && "arhivach".equals(configurationSet.chanName)
+				&& !StringUtils.isEmpty(subject) && comment != null && subject.contentEquals(comment)
+				&& (!(comment instanceof android.text.Spanned) || ((android.text.Spanned) comment)
+						.getSpans(0, comment.length(), Object.class).length == 0)) {
+			comment = "";
+		}
 		if (StringUtils.isEmpty(subject) && StringUtils.isEmpty(comment)) {
 			// Avoid 0 height
 			comment = " ";
 		}
+		comment = archiveMatch(comment, archivePreviewQuery);
 		InlineSmileys.setText(holder.comment, comment, configurationSet.contextCacheOnly);
 		holder.comment.setVisibility(holder.comment.getText().length() > 0 ? View.VISIBLE : View.GONE);
 		holder.description.clear();
@@ -383,7 +428,8 @@ public class ViewUnit {
 			AttachmentItem attachmentItem = attachmentItems.get(0);
 			boolean needShowMultipleIcon = attachmentItems.size() > 1;
 			configurationSet.stackInstance.bindAttachment(attachmentItem, holder.thumbnail, chan, needShowMultipleIcon,
-					false, configurationSet.contextCacheOnly);
+					false, configurationSet.isAttachmentCacheOnly());
+			holder.attachmentPreviewCacheOnly = configurationSet.isAttachmentCacheOnly();
 			holder.thumbnailClickListener.update(0, true, GalleryOverlay.NavigatePostMode.DISABLED);
 			holder.thumbnailLongClickListener.update(attachmentItem);
 			holder.thumbnail.setSfwMode(Preferences.isSfwMode());
@@ -456,7 +502,8 @@ public class ViewUnit {
 			AttachmentItem attachmentItem = attachmentItems.get(0);
 			boolean needShowMultipleIcon = attachmentItems.size() > 1;
 			configurationSet.stackInstance.bindAttachment(attachmentItem, holder.thumbnail, chan, needShowMultipleIcon,
-					false, configurationSet.contextCacheOnly);
+					false, configurationSet.isAttachmentCacheOnly());
+			holder.attachmentPreviewCacheOnly = configurationSet.isAttachmentCacheOnly();
 			holder.thumbnailClickListener.update(0, true, GalleryOverlay.NavigatePostMode.DISABLED);
 			holder.thumbnailLongClickListener.update(attachmentItem);
 			holder.thumbnail.setSfwMode(Preferences.isSfwMode());
@@ -512,9 +559,27 @@ public class ViewUnit {
 				attachmentItem.startLoad(holder.thumbnail, chan, true);
 			} else {
 				configurationSet.stackInstance.bindAttachment(attachmentItem, holder.thumbnail, chan,
-						attachmentItems.size() > 1, false, configurationSet.contextCacheOnly);
+						attachmentItems.size() > 1, false, configurationSet.isAttachmentCacheOnly());
 			}
 		}
+	}
+
+	/** Revisit visible feed cells that were bound while only the local cache was allowed. */
+	public void retryMissingThreadThumbnail(RecyclerView.ViewHolder viewHolder, boolean previouslyCacheOnly) {
+		if (!(viewHolder instanceof ThreadViewHolder holder) || holder.thumbnail.getVisibility() != View.VISIBLE
+				|| holder.thumbnail.hasImage() || previouslyCacheOnly && !holder.attachmentPreviewCacheOnly) return;
+		BasePostViewHolder binding = holder;
+		UiManager.ConfigurationSet configurationSet = binding.configurationSet != null ? binding.configurationSet.get() : null;
+		PostItem postItem = binding.postItem != null ? binding.postItem.get() : null;
+		if (configurationSet == null || !configurationSet.hasActiveAttachmentPreviews() || postItem == null
+				|| postItem.getHideState().hidden) return;
+		List<AttachmentItem> attachmentItems = postItem.getAttachmentItems();
+		if (attachmentItems == null || attachmentItems.isEmpty()) return;
+		AttachmentItem item = attachmentItems.get(0);
+		if (configurationSet.stackInstance.isImageConcealed(item) || ImageLoader.getInstance().hasRunningNetworkTask(holder.thumbnail)) return;
+		holder.attachmentPreviewCacheOnly = false;
+		configurationSet.stackInstance.bindAttachment(item, holder.thumbnail, Chan.get(configurationSet.chanName),
+				attachmentItems.size() > 1, false, false);
 	}
 
 	public void bindThreadHiddenView(RecyclerView.ViewHolder viewHolder,
@@ -580,6 +645,18 @@ public class ViewUnit {
 
 		CharSequence name = postItem.getFullName(chan);
 		colorScheme.apply(postItem.getFullNameSpans());
+		List<AttachmentItem> visibleAttachments = configurationSet.attachmentsFor(postItem);
+		boolean archiveDeleted = postItem.getPost().isArhivachDeleted()
+				|| !postItem.hasAttachments() && visibleAttachments != null;
+		if (archiveDeleted) {
+			Context context = holder.name.getContext();
+			android.text.SpannableString label = new android.text.SpannableString(
+					context.getText(R.string.arhivach_deleted_post));
+			label.setSpan(new android.text.style.ForegroundColorSpan(
+					ResourceUtils.getColor(context, R.attr.colorTextError)), 0, label.length(),
+					android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+			name = android.text.TextUtils.concat(name, "  ", label);
+		}
 		holder.name.setText(makeHighlightedText(demandSet.highlightText, name));
 		holder.date.setText(postItem.getDateTime(postDateFormatter));
 
@@ -668,9 +745,10 @@ public class ViewUnit {
 		}
 
 		handlePostViewIcons(holder);
-		handlePostViewAttachments(holder);
+		handlePostViewAttachments(holder, visibleAttachments);
 		holder.index.setText(postItem.getOrdinalIndexString());
-		boolean showName = holder.thumbnail.getVisibility() == View.VISIBLE ||
+		boolean showName = archiveDeleted ||
+				holder.thumbnail.getVisibility() == View.VISIBLE ||
 				!postItem.isUseDefaultName() && !StringUtils.isEmpty(name);
 		holder.name.setVisibility(showName ? View.VISIBLE : View.GONE);
 		boolean showIndex = postItem.getOrdinalIndex() != PostItem.ORDINAL_INDEX_NONE;
@@ -739,12 +817,16 @@ public class ViewUnit {
 
 	public void bindPostViewReloadAttachment(RecyclerView.ViewHolder viewHolder, AttachmentItem attachmentItem) {
 		PostViewHolder holder = (PostViewHolder) viewHolder;
-		List<AttachmentItem> attachmentItems = holder.getPostItem().getAttachmentItems();
+		List<AttachmentItem> attachmentItems = holder.getConfigurationSet().attachmentsFor(holder.getPostItem());
 		AttachmentView attachmentView = null;
 		if (attachmentItems != null) {
 			int index = attachmentItems.indexOf(attachmentItem);
-			if (index >= 0) {
+			if (index >= 0 && (index == 0 || Preferences.isAllAttachments())) {
 				if (holder.attachmentViewCount >= 2) {
+					for (int position : holder.getPostItem().getSoyjakPendingMediaPositions()) {
+						if (position > index) break;
+						index++;
+					}
 					attachmentView = holder.attachmentHolders.get(index).thumbnail;
 				} else {
 					attachmentView = holder.thumbnail;
@@ -758,8 +840,8 @@ public class ViewUnit {
 				attachmentItem.startLoad(attachmentView, chan, true);
 			} else {
 				configurationSet.stackInstance.bindAttachment(attachmentItem, attachmentView, chan,
-						holder.attachmentViewCount == 1 && attachmentItems.size() > 1, false,
-						configurationSet.contextCacheOnly);
+						!Preferences.isAllAttachments() && attachmentItems.size() > 1, false,
+						configurationSet.isAttachmentCacheOnly());
 			}
 		}
 	}
@@ -783,16 +865,92 @@ public class ViewUnit {
 		return configurationSet.isDialog ? colorScheme.dialogBackgroundColor : colorScheme.windowBackgroundColor;
 	}
 
+	private static SoyjakPendingMediaStorage.LocalImage findPendingImage(PostItem postItem, int position) {
+		return SoyjakPendingMediaStorage.find(postItem.getBoardName(), postItem.getThreadNumber(),
+				postItem.getPostNumber(), position, postItem.getSoyjakAttachmentSlotCount());
+	}
+
+	private static void bindPendingMedia(PostItem postItem, int position, UiManager.ConfigurationSet configurationSet,
+			AttachmentView thumbnail, TextView attachmentInfo) {
+		ImageLoader loader = ImageLoader.getInstance();
+		loader.cancel(thumbnail);
+		SoyjakPendingMediaStorage.LocalImage image = findPendingImage(postItem, position);
+		boolean sfwMode = image != null && Preferences.isSfwMode();
+		Uri uri = image != null && !sfwMode ? Uri.fromFile(image.file()) : null;
+		String key = uri != null ? CacheManager.getInstance().getCachedFileKey(uri) : null;
+		thumbnail.resetImage(key, AttachmentView.Overlay.PENDING_APPROVAL);
+		thumbnail.setMediaResource(uri != null ? uri.toString() : null);
+		thumbnail.setSfwMode(sfwMode);
+		if (key != null) {
+			loader.loadImage(Chan.get(configurationSet.chanName), uri, key, configurationSet.contextCacheOnly, thumbnail);
+		}
+		thumbnail.setOnClickListener(view -> {
+			SoyjakPendingMediaStorage.LocalImage current = findPendingImage(postItem, position);
+			if (current == null || Preferences.isSfwMode()) {
+				SoyjakPendingMediaNotice.showInWindow(view);
+			} else if (!configurationSet.fragmentManager.isStateSaved() &&
+					configurationSet.fragmentManager.findFragmentByTag("soyjak-pending-image") == null) {
+				GalleryOverlay.forSoyjakPendingImage(current, view).show(configurationSet.fragmentManager,
+						"soyjak-pending-image");
+			}
+		});
+		thumbnail.setOnLongClickListener(null);
+		thumbnail.setLongClickable(false);
+		CharSequence status = attachmentInfo.getResources().getText(R.string.soyjak_media_pending_approval);
+		if (image != null) {
+			String format = image.extension().toUpperCase(Locale.ROOT);
+			if ("JPG".equals(format)) format = "JPEG";
+			attachmentInfo.setText(format + " " + StringUtils.formatFileSize(image.file().length(), false) +
+					"\n" + status);
+		} else {
+			attachmentInfo.setText(status);
+		}
+	}
+
 	@SuppressLint("InflateParams")
-	private void handlePostViewAttachments(PostViewHolder holder) {
+	private void handlePostViewAttachments(PostViewHolder holder, List<AttachmentItem> attachmentItems) {
 		PostItem postItem = holder.getPostItem();
 		UiManager.ConfigurationSet configurationSet = holder.getConfigurationSet();
 		Context context = uiManager.getContext();
 		Chan chan = Chan.get(configurationSet.chanName);
-		List<AttachmentItem> attachmentItems = postItem.getAttachmentItems();
-		if (attachmentItems != null && !attachmentItems.isEmpty()) {
-			int size = attachmentItems.size();
-			if (size >= 2 && Preferences.isAllAttachments()) {
+		boolean archivePlaceholder = attachmentItems == null && postItem.getPost().hasArhivachHiddenMedia();
+		List<Integer> pendingPositions = postItem.getSoyjakPendingMediaPositions();
+		ViewGroup.LayoutParams thumbnailLayout = holder.thumbnail.getLayoutParams();
+		int thumbnailHeight = archivePlaceholder || !pendingPositions.isEmpty()
+				|| Preferences.getThumbnailsScale() != 1f
+				? thumbnailLayout.width : ViewGroup.LayoutParams.MATCH_PARENT;
+		if (thumbnailLayout.height != thumbnailHeight) {
+			thumbnailLayout.height = thumbnailHeight;
+			holder.thumbnail.setLayoutParams(thumbnailLayout);
+		}
+		int attachmentCount = attachmentItems != null ? attachmentItems.size() : 0;
+		boolean showAll = Preferences.isAllAttachments();
+		int size = (showAll ? attachmentCount : Math.min(1, attachmentCount)) + pendingPositions.size();
+		if (size < 2 && holder.attachmentViewCount >= 2) {
+			for (AttachmentHolder attachmentHolder : holder.attachmentHolders) {
+				ImageLoader.getInstance().cancel(attachmentHolder.thumbnail);
+				attachmentHolder.thumbnail.resetImage(null);
+			}
+		}
+		if (archivePlaceholder) {
+			ImageLoader.getInstance().cancel(holder.thumbnail);
+			holder.thumbnail.resetImage(null, AttachmentView.Overlay.ARHIVACH_HIDDEN);
+			holder.thumbnail.setMediaResource(null);
+			holder.thumbnail.setSfwMode(false);
+			holder.thumbnail.setOnClickListener(null);
+			holder.thumbnail.setOnLongClickListener(null);
+			holder.thumbnail.setClickable(false);
+			holder.thumbnail.setLongClickable(false);
+			holder.thumbnail.setVisibility(View.VISIBLE);
+			holder.attachmentInfo.setSingleLine(false);
+			holder.attachmentInfo.setMaxLines(2);
+			holder.attachmentInfo.setText(R.string.arhivach_hidden_image);
+			holder.attachmentInfo.setVisibility(View.VISIBLE);
+			holder.attachments.setVisibility(View.GONE);
+			holder.attachmentViewCount = 1;
+		} else if (size > 0) {
+			if (size >= 2) {
+				ImageLoader.getInstance().cancel(holder.thumbnail);
 				holder.thumbnail.resetImage(null);
 				holder.thumbnail.setVisibility(View.GONE);
 				holder.attachmentInfo.setText("");
@@ -816,8 +974,6 @@ public class ViewUnit {
 						attachmentHolder.thumbnail.setDrawTouching(true);
 						attachmentHolder.thumbnail.setPostVideoStyle(true);
 						attachmentHolder.thumbnail.applyRoundedCorners(postBackgroundColor);
-						attachmentHolder.thumbnail.setOnClickListener(attachmentHolder.thumbnailClickListener);
-						attachmentHolder.thumbnail.setOnLongClickListener(attachmentHolder.thumbnailLongClickListener);
 						attachmentHolder.attachmentInfo.getLayoutParams().width =
 								holder.dimensions.multipleAttachmentInfoWidth;
 						ViewGroup.LayoutParams thumbnailLayoutParams = attachmentHolder.thumbnail.getLayoutParams();
@@ -836,16 +992,36 @@ public class ViewUnit {
 					}
 				}
 				boolean sfwMode = Preferences.isSfwMode();
-				for (int i = 0; i < size; i++) {
-					AttachmentHolder attachmentHolder = attachmentHolders.get(i);
-					AttachmentItem attachmentItem = attachmentItems.get(i);
-					configurationSet.stackInstance.bindAttachment(attachmentItem, attachmentHolder.thumbnail, chan,
-							false, false, configurationSet.contextCacheOnly);
-					attachmentHolder.thumbnailClickListener.update(i, false, configurationSet.isDialog
-							? GalleryOverlay.NavigatePostMode.MANUALLY : GalleryOverlay.NavigatePostMode.ENABLED);
-					attachmentHolder.thumbnailLongClickListener.update(attachmentItem);
-					attachmentHolder.thumbnail.setSfwMode(sfwMode);
-					attachmentHolder.attachmentInfo.setText(attachmentItem.getDescription(AttachmentItem.FormatMode.THREE_LINES));
+				int row = 0;
+				int attachmentIndex = 0;
+				int pendingIndex = 0;
+				for (int position = 0; row < size; position++) {
+					boolean pending = pendingIndex < pendingPositions.size() && pendingPositions.get(pendingIndex) == position;
+					if (!pending && !showAll && attachmentIndex > 0) {
+						attachmentIndex++;
+						continue;
+					}
+					AttachmentHolder attachmentHolder = attachmentHolders.get(row++);
+					if (pending) {
+						pendingIndex++;
+						bindPendingMedia(postItem, position, configurationSet,
+								attachmentHolder.thumbnail, attachmentHolder.attachmentInfo);
+					} else {
+						AttachmentItem attachmentItem = attachmentItems.get(attachmentIndex);
+						boolean group = !showAll && attachmentCount > 1;
+						configurationSet.stackInstance.bindAttachment(attachmentItem, attachmentHolder.thumbnail, chan,
+								group, false, configurationSet.isAttachmentCacheOnly());
+						attachmentHolder.thumbnailClickListener.update(attachmentIndex++, group, configurationSet.isDialog
+								? GalleryOverlay.NavigatePostMode.MANUALLY : GalleryOverlay.NavigatePostMode.ENABLED);
+						attachmentHolder.thumbnailLongClickListener.update(attachmentItem);
+						attachmentHolder.thumbnail.setOnClickListener(attachmentHolder.thumbnailClickListener);
+						attachmentHolder.thumbnail.setOnLongClickListener(attachmentHolder.thumbnailLongClickListener);
+						attachmentHolder.thumbnail.setSfwMode(sfwMode);
+						attachmentHolder.attachmentInfo.setText(group
+								? PostItem.getAttachmentsDescription(attachmentItems,
+										context.getResources(), AttachmentItem.FormatMode.THREE_LINES)
+								: attachmentItem.getDescription(AttachmentItem.FormatMode.THREE_LINES));
+					}
 					attachmentHolder.container.setVisibility(View.VISIBLE);
 				}
 				for (int i = size; i < holders; i++) {
@@ -858,15 +1034,26 @@ public class ViewUnit {
 				holder.attachments.setVisibility(View.VISIBLE);
 				holder.attachmentViewCount = size;
 			} else {
-				AttachmentItem attachmentItem = attachmentItems.get(0);
-				configurationSet.stackInstance.bindAttachment(attachmentItem, holder.thumbnail, chan, size > 1,
-						false, configurationSet.contextCacheOnly);
-				holder.thumbnailClickListener.update(0, true, configurationSet.isDialog
-						? GalleryOverlay.NavigatePostMode.MANUALLY : GalleryOverlay.NavigatePostMode.ENABLED);
-				holder.thumbnailLongClickListener.update(attachmentItem);
-				holder.thumbnail.setSfwMode(Preferences.isSfwMode());
+				if (!pendingPositions.isEmpty()) {
+					holder.attachmentInfo.setSingleLine(false);
+					holder.attachmentInfo.setMaxLines(3);
+					bindPendingMedia(postItem, pendingPositions.get(0), configurationSet,
+							holder.thumbnail, holder.attachmentInfo);
+				} else {
+					holder.attachmentInfo.setSingleLine(true);
+					AttachmentItem attachmentItem = attachmentItems.get(0);
+					configurationSet.stackInstance.bindAttachment(attachmentItem, holder.thumbnail, chan,
+							attachmentCount > 1, false, configurationSet.isAttachmentCacheOnly());
+					holder.thumbnailClickListener.update(0, true, configurationSet.isDialog
+							? GalleryOverlay.NavigatePostMode.MANUALLY : GalleryOverlay.NavigatePostMode.ENABLED);
+					holder.thumbnailLongClickListener.update(attachmentItem);
+					holder.thumbnail.setOnClickListener(holder.thumbnailClickListener);
+					holder.thumbnail.setOnLongClickListener(holder.thumbnailLongClickListener);
+					holder.thumbnail.setSfwMode(Preferences.isSfwMode());
+					holder.attachmentInfo.setText(PostItem.getAttachmentsDescription(attachmentItems,
+							context.getResources(), AttachmentItem.FormatMode.LONG));
+				}
 				holder.thumbnail.setVisibility(View.VISIBLE);
-				holder.attachmentInfo.setText(postItem.getAttachmentsDescription(context.getResources(), AttachmentItem.FormatMode.LONG));
 				holder.attachmentInfo.setVisibility(View.VISIBLE);
 				holder.attachments.setVisibility(View.GONE);
 				holder.attachmentViewCount = 1;
@@ -1396,6 +1583,7 @@ public class ViewUnit {
 	}
 
 	private static class ThreadViewHolder extends BasePostViewHolder {
+		private boolean attachmentPreviewCacheOnly;
 		private final CardView cardView;
 		public final AttachmentView thumbnail;
 		public final TextView subject;

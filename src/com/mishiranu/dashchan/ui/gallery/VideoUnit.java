@@ -51,12 +51,14 @@ import com.mishiranu.dashchan.ui.InstanceDialog;
 import com.mishiranu.dashchan.ui.preference.PlaybackSpeedDialog;
 import com.mishiranu.dashchan.util.AnimationUtils;
 import com.mishiranu.dashchan.util.AudioFocus;
+import com.mishiranu.dashchan.util.CrashReports;
 import com.mishiranu.dashchan.util.InterfaceMotion;
 import com.mishiranu.dashchan.widget.ThemeEngine;
 import com.mishiranu.dashchan.util.ResourceUtils;
 import com.mishiranu.dashchan.util.ViewUtils;
 import com.mishiranu.dashchan.widget.ClickableToast;
 import com.mishiranu.dashchan.widget.SummaryLayout;
+import com.mishiranu.dashchan.widget.VideoThumbnailPreview;
 import java.io.File;
 import java.io.IOException;
 import java.util.Locale;
@@ -695,11 +697,13 @@ public class VideoUnit {
 		if (!holder.galleryItem.isVideo(chan)) return;
 		Uri uri = holder.galleryItem.getFileUri(chan);
 		if (uri == null) return;
-		videoThumbnailPublished = true;
 		VideoPlayer owner = player;
-		com.mishiranu.dashchan.widget.VideoThumbnailPreview.publish(instance.galleryInstance.context, uri.toString(),
+		if (owner.isSeekPending()) return;
+		videoThumbnailPublished = true;
+		VideoThumbnailPreview.publish(instance.galleryInstance.context, uri.toString(),
+				owner.getPosition(),
 				() -> owner == player && getOwnedVideoView(holder) != null
-						? owner.getCommittedPageFrame(com.mishiranu.dashchan.widget.VideoThumbnailPreview.MAX_EDGE) : null);
+						? owner.getCommittedPageFrame(VideoThumbnailPreview.MAX_EDGE) : null);
 	}
 
 	public void interrupt(boolean force) {
@@ -895,8 +899,7 @@ public class VideoUnit {
 		GalleryItem next = tikTokModeCallback.getNextItem();
 		if (next == null || !next.isOpenableVideo(chan)) { nextVideoPreparation.stop(); return; }
 		Uri uri = next.getFileUri(chan);
-		File file = uri != null && "file".equals(uri.getScheme()) && uri.getPath() != null ? new File(uri.getPath())
-				: uri != null ? CacheManager.getInstance().getMediaFile(uri, false) : null;
+		File file = uri != null ? CacheManager.getInstance().getMediaFile(uri, false) : null;
 		nextVideoPreparation.request(uri, file);
 	}
 
@@ -925,8 +928,7 @@ public class VideoUnit {
 		Chan chan = Chan.get(instance.galleryInstance.chanName);
 		if (!item.isOpenableVideo(chan)) return null;
 		Uri uri = item.getFileUri(chan);
-		File file = uri != null && "file".equals(uri.getScheme()) && uri.getPath() != null ? new File(uri.getPath())
-				: uri != null ? CacheManager.getInstance().getMediaFile(uri, false) : null;
+		File file = uri != null ? CacheManager.getInstance().getMediaFile(uri, false) : null;
 		if (uri == null || file == null || !file.isFile()) {
 			VideoDiagnostics.recordImageCache("page_frame", "miss", uri != null ? uri.toString() : null, null,
 					"owner=" + System.identityHashCode(this) + " reason=local_file_unavailable");
@@ -968,7 +970,7 @@ public class VideoUnit {
 
 	public void applyVideo(Uri uri, File file, boolean reload) {
 		playbackLock.reset();
-		if (reload && uri != null) com.mishiranu.dashchan.widget.VideoThumbnailPreview.invalidate(uri.toString());
+		if (reload && uri != null) VideoThumbnailPreview.invalidate(uri.toString());
 		instance.mediaPreloader.stop();
 		updatePageFrameWindow();
 		startupFrameIdentity = !reload && file.isFile() ? NextVideoPreparation.identity(uri, file) : null;
@@ -1012,6 +1014,7 @@ public class VideoUnit {
 			}
 		}
 		this.player = player;
+		if (CacheManager.getInstance().isOwnedMedia(file)) CacheManager.getInstance().retainMedia(player, file);
 		if (loadedFromFile) {
 			initializePlayer(preparedFrame);
 			startVideoPreload();
@@ -1119,7 +1122,7 @@ public class VideoUnit {
 	}
 
 	private void initializePlayer(Bitmap preparedFrame) {
-		com.mishiranu.dashchan.util.CrashReports.record(com.mishiranu.dashchan.util.CrashReports.Event.VIDEO_START);
+		CrashReports.record(CrashReports.Event.VIDEO_START);
 		Object motionOwner = instance.currentHolder.photoView.getTag(com.mishiranu.dashchan.R.id.gallery_motion_owner);
 		boolean animateEntrance = !(motionOwner instanceof com.mishiranu.dashchan.widget.PhotoView.GalleryVideoReplacementOwner)
 				&& !predictiveBackActive && !controlsBinding.retainsControls();
@@ -1195,9 +1198,21 @@ public class VideoUnit {
 					+ " page_frame=" + pageFrameAvailable
 					+ " preload_resumed=" + preloadResumed + " retained_handoff=" + (playbackHandoff != null));
 		}
+		VideoThumbnailPreview.OpeningFrame openingFrame = null;
+		if (preparedFrame == null && !pageFrameAvailable && startupFrameIdentity != null) {
+			openingFrame = VideoThumbnailPreview.acquireOpeningFrame(startupFrameIdentity.resource);
+			if (openingFrame != null) {
+				long requested = VideoPreparationIdentity.startPosition(startupFrameIdentity.requestedPosition,
+						player.getDuration());
+				startupThumbnail = new SimpleBitmapDrawable(openingFrame.bitmap, dimensions.x, dimensions.y, false);
+				VideoDiagnostics.recordUi("gallery startup_preview_source source=last_viewed_frame"
+						+ " captured_position_ms=" + openingFrame.positionMs + " resume_position_ms=" + requested);
+			}
+		}
 		if (startupThumbnail != null) {
 			VideoPlayer owner = player;
 			startupPreview = new VideoStartupPreview(holder.surfaceParent, videoView, owner, startupThumbnail, startupGeometry,
+					dimensions.x, dimensions.y, openingFrame,
 					instance.galleryInstance.callback.getWindow(),
 					() -> player == owner && instance.currentHolder == holder && !pictureInPictureTransferred,
 					() -> onFirstVideoFrame(owner, holder));
@@ -1219,6 +1234,7 @@ public class VideoUnit {
 		playPauseButton.setEnabled(true);
 		seekBar.setEnabled(true);
 		initialized = true;
+		CrashReports.record(CrashReports.Event.VIDEO_READY);
 		updateMediaControlReadiness(true);
 		if (zoomGestures && !tikTokModeCallback.isEnabled()) {
 			videoView.post(() -> captureAndApplyVideoTransform(holder, videoView));
@@ -2035,7 +2051,7 @@ public class VideoUnit {
 		}
 		endPlaybackSpeedHold();
 		nextVideoPreparation.stop();
-		com.mishiranu.dashchan.util.CrashReports.record(com.mishiranu.dashchan.util.CrashReports.Event.PIP_ENTER);
+		CrashReports.record(CrashReports.Event.PIP_ENTER);
 		clearStartupPreview();
 		cancelScrubbing();
 		boolean playing = player.isPlaying();
@@ -2813,6 +2829,7 @@ public class VideoUnit {
 		@Override
 		public void onError(VideoPlayer player) {
 			if (player != VideoUnit.this.player || pictureInPictureTransferred) return;
+			CrashReports.record(CrashReports.Event.VIDEO_ERROR);
 			PagerInstance.ViewHolder holder = instance.currentHolder;
 			if (holder != null) {
 				instance.callback.showError(holder, new ErrorItem(ErrorItem.Type.UNKNOWN).toString());

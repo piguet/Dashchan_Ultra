@@ -17,6 +17,7 @@ import chan.text.ParseException;
 import chan.util.StringUtils;
 import com.mishiranu.dashchan.content.HidePerformer;
 import com.mishiranu.dashchan.content.MainApplication;
+import com.mishiranu.dashchan.content.DataRetention;
 import com.mishiranu.dashchan.content.model.Post;
 import com.mishiranu.dashchan.content.model.PostItem;
 import com.mishiranu.dashchan.content.model.PostNumber;
@@ -65,6 +66,7 @@ public class PagesDatabase {
 				String BOARD_NAME = "board_name";
 				String THREAD_NUMBER = "thread_number";
 				String TIME = "time";
+				String SAVED_TIME = "saved_time";
 				String FLAGS = "flags";
 				String DATA = "data";
 			}
@@ -107,14 +109,25 @@ public class PagesDatabase {
 		public final int uniquePosters;
 		public final boolean deleted;
 		public final boolean error;
+		public final long pikabuFullTime;
+		public final String pikabuContext;
+		public final int pikabuPostCount;
 
 		public Meta(HttpValidator validator, Uri archivedThreadUri, int uniquePosters,
 				boolean deleted, boolean error) {
+			this(validator, archivedThreadUri, uniquePosters, deleted, error, 0L, null, 0);
+		}
+
+		public Meta(HttpValidator validator, Uri archivedThreadUri, int uniquePosters, boolean deleted, boolean error,
+				long pikabuFullTime, String pikabuContext, int pikabuPostCount) {
 			this.validator = validator;
 			this.archivedThreadUri = archivedThreadUri;
 			this.uniquePosters = uniquePosters;
 			this.deleted = deleted;
 			this.error = error;
+			this.pikabuFullTime = pikabuFullTime;
+			this.pikabuContext = pikabuContext;
+			this.pikabuPostCount = pikabuPostCount;
 		}
 
 		public void serialize(JsonSerial.Writer writer) throws IOException {
@@ -131,6 +144,11 @@ public class PagesDatabase {
 				writer.name("uniquePosters");
 				writer.value(uniquePosters);
 			}
+			if (pikabuFullTime > 0L && pikabuContext != null && pikabuPostCount > 0) {
+				writer.name("pikabuFullTime"); writer.value(pikabuFullTime);
+				writer.name("pikabuContext"); writer.value(pikabuContext);
+				writer.name("pikabuPostCount"); writer.value(pikabuPostCount);
+			}
 			writer.endObject();
 		}
 
@@ -139,6 +157,9 @@ public class PagesDatabase {
 			HttpValidator validator = null;
 			Uri archivedThreadUri = null;
 			int uniquePosters = 0;
+			long pikabuFullTime = 0L;
+			String pikabuContext = null;
+			int pikabuPostCount = 0;
 			reader.startObject();
 			while (!reader.endStruct()) {
 				switch (reader.nextName()) {
@@ -154,13 +175,16 @@ public class PagesDatabase {
 						uniquePosters = reader.nextInt();
 						break;
 					}
+					case "pikabuFullTime": pikabuFullTime = reader.nextLong(); break;
+					case "pikabuContext": pikabuContext = reader.nextString(); break;
+					case "pikabuPostCount": pikabuPostCount = reader.nextInt(); break;
 					default: {
 						reader.skip();
 						break;
 					}
 				}
 			}
-			return new Meta(validator, archivedThreadUri, uniquePosters, deleted, error);
+			return new Meta(validator, archivedThreadUri, uniquePosters, deleted, error, pikabuFullTime, pikabuContext, pikabuPostCount);
 		}
 	}
 
@@ -270,10 +294,16 @@ public class PagesDatabase {
 		public static class State {
 			private final UUID id;
 			private boolean newThread;
+			public final com.mishiranu.dashchan.content.ArhivachDiffDiagnostics.Operation archiveComparison;
 
 			private State(UUID id, boolean newThread) {
+				this(id, newThread, null);
+			}
+			private State(UUID id, boolean newThread,
+					com.mishiranu.dashchan.content.ArhivachDiffDiagnostics.Operation archiveComparison) {
 				this.id = id;
 				this.newThread = newThread;
+				this.archiveComparison = archiveComparison;
 			}
 
 			private boolean isNewThreadOnce() {
@@ -365,11 +395,13 @@ public class PagesDatabase {
 		public final Cache.State cacheState;
 		public final List<Reply> replies;
 		public final int newCount;
+		public final int newPosts;
 
-		public InsertResult(Cache.State cacheState, List<Reply> replies, int newCount) {
+		public InsertResult(Cache.State cacheState, List<Reply> replies, int newCount, int newPosts) {
 			this.cacheState = cacheState;
 			this.replies = replies;
 			this.newCount = newCount;
+			this.newPosts = newPosts;
 		}
 	}
 
@@ -448,7 +480,7 @@ public class PagesDatabase {
 
 	private static class Helper extends SQLiteOpenHelper {
 		private static final String DATABASE_NAME = "pages.db";
-		private static final int DATABASE_VERSION = 1;
+		private static final int DATABASE_VERSION = 2;
 
 		private Helper() {
 			super(MainApplication.getInstance(), DATABASE_NAME, null, DATABASE_VERSION);
@@ -468,6 +500,7 @@ public class PagesDatabase {
 						Schema.Meta.Columns.BOARD_NAME + " TEXT NOT NULL, " +
 						Schema.Meta.Columns.THREAD_NUMBER + " TEXT NOT NULL, " +
 						Schema.Meta.Columns.TIME + " INTEGER NOT NULL, " +
+						Schema.Meta.Columns.SAVED_TIME + " INTEGER NOT NULL DEFAULT 0, " +
 						Schema.Meta.Columns.FLAGS + " INTEGER NOT NULL DEFAULT 0, " +
 						Schema.Meta.Columns.DATA + " BLOB NOT NULL, " +
 						"PRIMARY KEY (" + Schema.Meta.Columns.CHAN_NAME + ", " +
@@ -503,7 +536,15 @@ public class PagesDatabase {
 		}
 
 		@Override
-		public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {}
+		public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
+			if (oldVersion < 2) {
+				db.execSQL("ALTER TABLE " + Schema.Meta.TABLE_NAME + " ADD COLUMN "
+						+ Schema.Meta.Columns.SAVED_TIME + " INTEGER NOT NULL DEFAULT 0");
+				// The former access time is the best available timestamp for legacy entries.
+				db.execSQL("UPDATE " + Schema.Meta.TABLE_NAME + " SET "
+						+ Schema.Meta.Columns.SAVED_TIME + " = " + Schema.Meta.Columns.TIME);
+			}
+		}
 
 		@Override
 		public void onOpen(SQLiteDatabase db) {}
@@ -585,6 +626,112 @@ public class PagesDatabase {
 		cleanup(mainExcludeThreads, true);
 	}
 
+	private final java.util.WeakHashMap<Object, ThreadKey> retentionViews = new java.util.WeakHashMap<>();
+
+	public boolean beginThreadView(Object owner, ThreadKey key, boolean retainedSession) {
+		boolean expired = !retainedSession && expireThreadBeforeRead(key);
+		synchronized (retentionViews) { retentionViews.put(owner, key); }
+		return expired;
+	}
+
+	public void endThreadView(Object owner) {
+		synchronized (retentionViews) { retentionViews.remove(owner); }
+		DataRetention.threadCacheChanged();
+	}
+
+	private boolean hasRetentionView(ThreadKey key) {
+		synchronized (retentionViews) { return retentionViews.containsValue(key); }
+	}
+
+	private static boolean isTrackedOrFavorite(ThreadKey key) {
+		if (DataRetention.isRetentionFavorite(key)) return true;
+		for (MyPostsStorage.ThreadKey tracked : MyPostsStorage.getInstance().getActiveThreadKeys()) {
+			if (key.equals(new ThreadKey(tracked.chanName, tracked.boardName, tracked.threadNumber))) return true;
+		}
+		return false;
+	}
+
+	/** Check the saved timestamp before creating a new viewer or reading a closed cached thread. */
+	private boolean expireThreadBeforeRead(ThreadKey key) {
+		DataRetention.Mode mode = DataRetention.get(DataRetention.Category.THREADS);
+		if (!mode.hasExpiration() || hasRetentionView(key)) return false;
+		if (isTrackedOrFavorite(key) || hasRetentionView(key)) return false;
+		Expression.Filter filter = key.filterMeta().build();
+		long saved;
+		try (Cursor cursor = database.query(Schema.Meta.TABLE_NAME, new String[] {Schema.Meta.Columns.SAVED_TIME},
+				filter.value, filter.args, null, null, null)) {
+			if (!cursor.moveToFirst()) return false;
+			saved = cursor.getLong(0);
+		}
+		if (!mode.isExpired(saved, System.currentTimeMillis())) return false;
+		String[] args = java.util.Arrays.copyOf(filter.args, filter.args.length + 1);
+		args[args.length - 1] = Long.toString(saved);
+		if (hasRetentionView(key) || isTrackedOrFavorite(key) || DataRetention.get(DataRetention.Category.THREADS) != mode) return false;
+		if (database.delete(Schema.Meta.TABLE_NAME, filter.value + " AND " + Schema.Meta.Columns.SAVED_TIME + " = ?", args) == 0) {
+			return false; // A concurrent save replaced the expired generation.
+		}
+		synchronized (cacheStates) { cacheStates.remove(key); }
+		com.mishiranu.dashchan.content.PostsWindowCache.getInstance().invalidate(key);
+		invalidateContextSnapshots();
+		return true;
+	}
+
+	/** Expire closed, untracked cached threads by last save. A watched thread needs its reply baseline. */
+	public long expireCachedThreads(Set<ThreadKey> openThreads) {
+		DataRetention.Mode mode = DataRetention.get(DataRetention.Category.THREADS);
+		if (!mode.hasExpiration()) return Long.MAX_VALUE;
+		HashSet<ThreadKey> protectedThreads = ConcurrentUtils.mainGet(() -> {
+			HashSet<ThreadKey> result = new HashSet<>(openThreads);
+			for (FavoritesStorage.FavoriteItem item : FavoritesStorage.getInstance().getThreads(null)) {
+				result.add(new ThreadKey(item.chanName, item.boardName, item.threadNumber));
+			}
+			addTrackedThreads(result);
+			return result;
+		});
+		long now = System.currentTimeMillis();
+		long deadline = Long.MAX_VALUE;
+		ArrayList<ThreadKey> expired = new ArrayList<>();
+		ArrayList<Long> expiredTimes = new ArrayList<>();
+		try (Cursor cursor = database.query(Schema.Meta.TABLE_NAME, new String[] {
+				Schema.Meta.Columns.CHAN_NAME, Schema.Meta.Columns.BOARD_NAME,
+				Schema.Meta.Columns.THREAD_NUMBER, Schema.Meta.Columns.SAVED_TIME}, null, null, null, null, null)) {
+			while (cursor.moveToNext()) {
+				ThreadKey key = new ThreadKey(cursor.getString(0), cursor.getString(1), cursor.getString(2));
+				if (protectedThreads.contains(key) || hasRetentionView(key)) continue;
+				long time = cursor.getLong(3);
+				if (mode.isExpired(time, now)) {
+					expired.add(key);
+					expiredTimes.add(time);
+				} else deadline = Math.min(deadline, time + mode.lifetimeMillis);
+			}
+		}
+		if (!expired.isEmpty() && DataRetention.get(DataRetention.Category.THREADS) == mode) {
+			ArrayList<ThreadKey> removed = new ArrayList<>();
+			database.beginTransaction();
+			try {
+				for (int i = 0; i < expired.size(); i++) {
+					if (hasRetentionView(expired.get(i)) || DataRetention.isRetentionFavorite(expired.get(i))) continue;
+					Expression.Filter filter = expired.get(i).filterMeta().build();
+					String[] args = java.util.Arrays.copyOf(filter.args, filter.args.length + 1);
+					args[args.length - 1] = Long.toString(expiredTimes.get(i));
+					// A thread refreshed since the scan must keep its new cache.
+					if (database.delete(Schema.Meta.TABLE_NAME, filter.value + " AND "
+							+ Schema.Meta.Columns.SAVED_TIME + " = ?", args) > 0) removed.add(expired.get(i));
+				}
+				database.setTransactionSuccessful();
+			} finally { database.endTransaction(); }
+			if (!removed.isEmpty()) {
+				synchronized (cacheStates) {
+					for (ThreadKey key : removed) cacheStates.remove(key);
+				}
+				for (ThreadKey key : removed) com.mishiranu.dashchan.content.PostsWindowCache.getInstance().invalidate(key);
+				invalidateContextSnapshots();
+				checkpoint();
+			}
+		}
+		return deadline;
+	}
+
 	public void eraseAll() {
 		invalidateContextSnapshots();
 		database.delete(Schema.Meta.TABLE_NAME, null, null);
@@ -604,6 +751,7 @@ public class PagesDatabase {
 
 	public Meta getMeta(@NonNull ThreadKey threadKey, boolean temporary) {
 		Objects.requireNonNull(threadKey);
+		if (expireThreadBeforeRead(threadKey)) return null;
 		String[] projection = {Schema.Meta.Columns.FLAGS, Schema.Meta.Columns.DATA};
 		Expression.Filter filter = threadKey.filterMeta().build();
 		Meta meta = null;
@@ -624,7 +772,8 @@ public class PagesDatabase {
 		if (meta != null) {
 			if (!temporary) {
 				ContentValues values = new ContentValues();
-				values.put(Schema.Meta.Columns.TIME, System.currentTimeMillis());
+				long touched = System.currentTimeMillis();
+				values.put(Schema.Meta.Columns.TIME, touched);
 				database.update(Schema.Meta.TABLE_NAME, values, filter.value, filter.args);
 			}
 			return meta;
@@ -652,6 +801,23 @@ public class PagesDatabase {
 				Schema.Posts.Columns.POST_NUMBER_MINOR + " " + order;
 	}
 
+	/** Apply the saved-generation deadline in the same SQL snapshot as the post lookup. */
+	private Expression.Filter.Builder filterReadablePosts(ThreadKey key, Set<ThreadKey> trackedThreads) {
+		Expression.Filter.Builder filter = key.filterPosts();
+		DataRetention.Mode mode = DataRetention.get(DataRetention.Category.THREADS);
+		if (mode.hasExpiration() && !hasRetentionView(key) && !DataRetention.isRetentionFavorite(key)
+				&& !(trackedThreads != null ? trackedThreads.contains(key) : isTrackedOrFavorite(key))) {
+			long now = System.currentTimeMillis();
+			filter.raw("EXISTS (SELECT 1 FROM " + Schema.Meta.TABLE_NAME + " AS retained WHERE "
+					+ "retained." + Schema.Meta.Columns.CHAN_NAME + " = " + Schema.Posts.TABLE_NAME + "." + Schema.Posts.Columns.CHAN_NAME
+					+ " AND retained." + Schema.Meta.Columns.BOARD_NAME + " = " + Schema.Posts.TABLE_NAME + "." + Schema.Posts.Columns.BOARD_NAME
+					+ " AND retained." + Schema.Meta.Columns.THREAD_NUMBER + " = " + Schema.Posts.TABLE_NAME + "." + Schema.Posts.Columns.THREAD_NUMBER
+					+ " AND retained." + Schema.Meta.Columns.SAVED_TIME + " > " + Math.max(0L, mode.cutoff(now))
+					+ " AND retained." + Schema.Meta.Columns.SAVED_TIME + " <= " + now + ")");
+		}
+		return filter;
+	}
+
 	public PostNumber getLastExistingPostNumber(@NonNull ThreadKey threadKey) {
 		return getLastPostNumber(threadKey, false);
 	}
@@ -664,7 +830,7 @@ public class PagesDatabase {
 	private PostNumber getLastPostNumber(@NonNull ThreadKey threadKey, boolean includeDeleted) {
 		Objects.requireNonNull(threadKey);
 		String[] projection = {Schema.Posts.Columns.POST_NUMBER_MAJOR, Schema.Posts.Columns.POST_NUMBER_MINOR};
-		Expression.Filter filter = threadKey.filterPosts()
+		Expression.Filter filter = filterReadablePosts(threadKey, null)
 				.raw(includeDeleted ? "1" : "NOT (" + Schema.Posts.Columns.FLAGS + " & " + Schema.Posts.Flags.DELETED + ")")
 				.build();
 		try (Cursor cursor = database.query(Schema.Posts.TABLE_NAME, projection, filter.value,
@@ -674,10 +840,26 @@ public class PagesDatabase {
 	}
 
 	public Post getOriginalPost(@NonNull ThreadKey threadKey) {
+		return getOriginalPost(threadKey, null);
+	}
+
+	/** Reuse one tracking snapshot for a list of archive titles. */
+	public Map<ThreadKey, Post> getOriginalPosts(Collection<ThreadKey> keys) {
+		Map<ThreadKey, Post> result = new HashMap<>();
+		Set<ThreadKey> tracked = new HashSet<>();
+		if (DataRetention.get(DataRetention.Category.THREADS).hasExpiration()) addTrackedThreads(tracked);
+		for (ThreadKey key : keys) {
+			Post post = getOriginalPost(key, tracked);
+			if (post != null) result.put(key, post);
+		}
+		return result;
+	}
+
+	private Post getOriginalPost(@NonNull ThreadKey threadKey, Set<ThreadKey> trackedThreads) {
 		Objects.requireNonNull(threadKey);
 		String[] projection = {Schema.Posts.Columns.POST_NUMBER_MAJOR,
 				Schema.Posts.Columns.POST_NUMBER_MINOR, Schema.Posts.Columns.DATA};
-		Expression.Filter filter = threadKey.filterPosts().build();
+		Expression.Filter filter = filterReadablePosts(threadKey, trackedThreads).build();
 		try (Cursor cursor = database.query(Schema.Posts.TABLE_NAME, projection,
 				filter.value, filter.args, null, null, orderByPostNumber(false), "1")) {
 			if (cursor.moveToFirst()) {
@@ -698,7 +880,7 @@ public class PagesDatabase {
 		Objects.requireNonNull(threadKey);
 		String[] projection = {Schema.Posts.Columns.POST_NUMBER_MAJOR,
 				Schema.Posts.Columns.POST_NUMBER_MINOR, Schema.Posts.Columns.DATA};
-		Expression.Filter filter = threadKey.filterPosts()
+		Expression.Filter filter = filterReadablePosts(threadKey, null)
 				.raw("NOT (" + Schema.Posts.Columns.FLAGS + " & " + Schema.Posts.Flags.DELETED + ")")
 				.build();
 		try (Cursor cursor = database.query(Schema.Posts.TABLE_NAME, projection,
@@ -727,7 +909,7 @@ public class PagesDatabase {
 	public ContextPage readContextPage(ThreadKey key, PostNumber after, PostNumber exact,
 			Set<PostNumber> loaded, CancellationSignal signal) {
 		String major = Schema.Posts.Columns.POST_NUMBER_MAJOR, minor = Schema.Posts.Columns.POST_NUMBER_MINOR;
-		Expression.Filter filter = key.filterPosts().build();
+		Expression.Filter filter = filterReadablePosts(key, null).build();
 		String where = filter.value;
 		ArrayList<String> args = new ArrayList<>(java.util.Arrays.asList(filter.args));
 		if (exact != null) {
@@ -761,8 +943,83 @@ public class PagesDatabase {
 		return new ContextPage(Collections.unmodifiableList(posts), last, scanned, bytes, skipped);
 	}
 
+	/** Proven complete Pikabu baseline, with only live row identities and hashes. */
+	public static final class PikabuCacheSnapshot {
+		public final long fullTime;
+		public final String context;
+		private final Map<PostNumber, byte[]> rows;
+
+		private PikabuCacheSnapshot(long fullTime, String context, Map<PostNumber, byte[]> rows) {
+			this.fullTime = fullTime;
+			this.context = context;
+			this.rows = rows;
+		}
+
+		public Set<String> liveIds() {
+			HashSet<String> ids = new HashSet<>();
+			for (PostNumber number : rows.keySet()) ids.add(number.toString());
+			return ids;
+		}
+
+		private boolean same(PikabuCacheSnapshot other) {
+			if (other == null || fullTime != other.fullTime || !Objects.equals(context, other.context)
+					|| rows.size() != other.rows.size()) return false;
+			for (Map.Entry<PostNumber, byte[]> entry : rows.entrySet()) {
+				if (!Arrays.equals(entry.getValue(), other.rows.get(entry.getKey()))) return false;
+			}
+			return true;
+		}
+	}
+
+	public static final class PikabuCacheChangedException extends IOException {}
+
+	public PikabuCacheSnapshot getPikabuCacheSnapshot(ThreadKey key) {
+		if (expireThreadBeforeRead(key)) return null;
+		database.beginTransactionNonExclusive();
+		try {
+			PikabuCacheSnapshot snapshot = getPikabuCacheSnapshotLocked(key);
+			database.setTransactionSuccessful();
+			return snapshot;
+		} finally { database.endTransaction(); }
+	}
+
+	private PikabuCacheSnapshot getPikabuCacheSnapshotLocked(ThreadKey key) {
+		Meta meta;
+		Expression.Filter metaFilter = key.filterMeta().build();
+		try (Cursor cursor = database.query(Schema.Meta.TABLE_NAME,
+				new String[] {Schema.Meta.Columns.FLAGS, Schema.Meta.Columns.DATA},
+				metaFilter.value, metaFilter.args, null, null, null)) {
+			if (!cursor.moveToFirst()) return null;
+			int flags = cursor.getInt(0);
+			try (JsonSerial.Reader reader = JsonSerial.reader(cursor.getBlob(1))) {
+				meta = Meta.deserialize(reader, FlagUtils.get(flags, Schema.Meta.Flags.DELETED),
+						FlagUtils.get(flags, Schema.Meta.Flags.ERROR));
+			} catch (IOException | ParseException e) { return null; }
+		}
+		if (meta.deleted || meta.pikabuFullTime <= 0L || meta.pikabuContext == null
+				|| meta.pikabuPostCount <= 0) return null;
+		Expression.Filter filter = key.filterPosts()
+				.raw("NOT (" + Schema.Posts.Columns.FLAGS + " & " + Schema.Posts.Flags.DELETED + ")").build();
+		HashMap<PostNumber, byte[]> rows = new HashMap<>();
+		try (Cursor cursor = database.query(Schema.Posts.TABLE_NAME, new String[] {
+				Schema.Posts.Columns.POST_NUMBER_MAJOR, Schema.Posts.Columns.POST_NUMBER_MINOR,
+				Schema.Posts.Columns.HASH, "length(" + Schema.Posts.Columns.DATA + ")"},
+				filter.value, filter.args, null, null, null)) {
+			if (cursor.getCount() != meta.pikabuPostCount) return null;
+			while (cursor.moveToNext()) {
+				byte[] hash = cursor.getBlob(2);
+				if (hash == null || hash.length != 32 || cursor.getInt(3) <= 0) return null;
+				rows.put(new PostNumber(cursor.getInt(0), cursor.getInt(1)), hash);
+			}
+		}
+		PostNumber op = PostNumber.parseNullable(key.threadNumber);
+		return op != null && rows.containsKey(op) && rows.size() == meta.pikabuPostCount
+				? new PikabuCacheSnapshot(meta.pikabuFullTime, meta.pikabuContext, rows) : null;
+	}
+
 	public List<PostNumber> getPostNumbers(@NonNull ThreadKey threadKey) {
 		Objects.requireNonNull(threadKey);
+		expireThreadBeforeRead(threadKey);
 		String[] projection = {Schema.Posts.Columns.POST_NUMBER_MAJOR, Schema.Posts.Columns.POST_NUMBER_MINOR};
 		Expression.Filter filter = threadKey.filterPosts().build();
 		ArrayList<PostNumber> postNumbers;
@@ -780,6 +1037,7 @@ public class PagesDatabase {
 			int requestedPosition, int windowSize, CancellationSignal signal)
 			throws ParseException, OperationCanceledException {
 		Objects.requireNonNull(threadKey);
+		expireThreadBeforeRead(threadKey);
 		if (windowSize <= 0) {
 			throw new IllegalArgumentException("Window size must be positive");
 		}
@@ -925,6 +1183,7 @@ public class PagesDatabase {
 		Expression.Filter filter = threadKey.filterMeta().build();
 		ContentValues values = new ContentValues();
 		values.put(Schema.Meta.Columns.TIME, time);
+		values.put(Schema.Meta.Columns.SAVED_TIME, time > 0L ? time : System.currentTimeMillis());
 		int flags = (meta.deleted ? Schema.Meta.Flags.DELETED : 0) | (meta.error ? Schema.Meta.Flags.ERROR : 0);
 		values.put(Schema.Meta.Columns.FLAGS, flags);
 		try (JsonSerial.Writer writer = JsonSerial.writer()) {
@@ -949,6 +1208,19 @@ public class PagesDatabase {
 	public InsertResult insertNewPosts(@NonNull ThreadKey threadKey, @NonNull List<Post> posts, @NonNull Meta meta,
 			boolean temporary, boolean newThread, boolean partial, PostNumber lastKnownPostNumber,
 			boolean preserveExisting) throws IOException {
+		return insertNewPosts(threadKey, posts, meta, temporary, newThread, partial, lastKnownPostNumber, preserveExisting, false);
+	}
+
+	public InsertResult insertNewPosts(ThreadKey threadKey, List<Post> posts, Meta meta, boolean temporary,
+			boolean newThread, boolean partial, PostNumber lastKnownPostNumber, boolean preserveExisting,
+			boolean collectStatistics) throws IOException {
+		return insertNewPosts(threadKey, posts, meta, temporary, newThread, partial, lastKnownPostNumber,
+				preserveExisting, collectStatistics, null);
+	}
+
+	public InsertResult insertNewPosts(ThreadKey threadKey, List<Post> posts, Meta meta, boolean temporary,
+			boolean newThread, boolean partial, PostNumber lastKnownPostNumber, boolean preserveExisting,
+			boolean collectStatistics, PikabuCacheSnapshot pikabuSnapshot) throws IOException {
 		Objects.requireNonNull(threadKey);
 		Objects.requireNonNull(posts);
 		Objects.requireNonNull(meta);
@@ -974,8 +1246,11 @@ public class PagesDatabase {
 			InsertResult result;
 			database.beginTransaction();
 			try {
+				if (pikabuSnapshot != null && (!partial || !pikabuSnapshot.same(getPikabuCacheSnapshotLocked(threadKey)))) {
+					throw new PikabuCacheChangedException();
+				}
 				result = insertNewPostsLocked(threadKey, meta, temporary, newThread, partial,
-						serializedMap, userPosts, lastKnownPostNumber, preserveExisting);
+						serializedMap, userPosts, lastKnownPostNumber, preserveExisting, collectStatistics, pikabuSnapshot != null);
 				database.setTransactionSuccessful();
 			} finally {
 				database.endTransaction();
@@ -983,6 +1258,7 @@ public class PagesDatabase {
 			synchronized (cacheStates) {
 				cacheStates.put(threadKey, result.cacheState);
 			}
+			com.mishiranu.dashchan.content.ArhivachDiffDiagnostics.log(result.cacheState.archiveComparison, "stage=commit");
 			return result;
 		});
 	}
@@ -990,12 +1266,24 @@ public class PagesDatabase {
 	private InsertResult insertNewPostsLocked(ThreadKey threadKey,
 			Meta meta, boolean temporary, boolean newThread, boolean partial,
 			HashMap<PostNumber, Serialized> serializedMap, Set<PostNumber> userPosts,
-			PostNumber lastKnownPostNumber, boolean preserveExisting) throws IOException {
+			PostNumber lastKnownPostNumber, boolean preserveExisting, boolean collectStatistics,
+			boolean confirmedNewIds) throws IOException {
+		var archiveOperation = com.mishiranu.dashchan.content.ArhivachDiffDiagnostics.begin(threadKey.chanName);
+		var archiveDiff = archiveOperation != null ? new com.mishiranu.dashchan.content.ArhivachDiffDiagnostics.Comparison(
+				archiveOperation, serializedMap.size()) : null;
 		LongSparseArray<Void> deleted = null;
 		LongSparseArray<Void> restored = null;
 		int newCount = 0;
+		int newPosts = 0;
+		LongSparseArray<byte[]> recoveredMedia = preserveExisting && "soyjak".equals(threadKey.chanName)
+				? new LongSparseArray<>() : null;
 		String[] projection = {"rowid", Schema.Posts.Columns.POST_NUMBER_MAJOR,
 				Schema.Posts.Columns.POST_NUMBER_MINOR, Schema.Posts.Columns.FLAGS, Schema.Posts.Columns.HASH};
+		int dataColumn = projection.length;
+		if (recoveredMedia != null) {
+			projection = Arrays.copyOf(projection, dataColumn + 1);
+			projection[dataColumn] = Schema.Posts.Columns.DATA;
+		}
 		Expression.Filter filter = threadKey.filterPosts().build();
 		try (Cursor cursor = database.query(Schema.Posts.TABLE_NAME,
 				projection, filter.value, filter.args, null, null, null)) {
@@ -1004,10 +1292,15 @@ public class PagesDatabase {
 				// Existing rows below still restore their original flags, including unread replies.
 				boolean missingBaseline = cursor.getCount() == 0 && lastKnownPostNumber == null;
 				for (Serialized serialized : serializedMap.values()) {
-					if (missingBaseline || lastKnownPostNumber != null
+					if (missingBaseline || !confirmedNewIds && lastKnownPostNumber != null
 							&& serialized.post.number.compareTo(lastKnownPostNumber) <= 0) {
 						serialized.flags = 0;
 					}
+				}
+			}
+			if (collectStatistics) {
+				for (Serialized candidate : serializedMap.values()) {
+					if (FlagUtils.get(candidate.flags, Schema.Posts.Flags.MARK_NEW)) newPosts++;
 				}
 			}
 			while (cursor.moveToNext()) {
@@ -1015,35 +1308,64 @@ public class PagesDatabase {
 				PostNumber postNumber = new PostNumber(cursor.getInt(1), cursor.getInt(2));
 				int flags = cursor.getInt(3);
 				byte[] hash = cursor.getBlob(4);
+				if (collectStatistics) {
+					Serialized candidate = serializedMap.get(postNumber);
+					if (candidate != null && FlagUtils.get(candidate.flags, Schema.Posts.Flags.MARK_NEW)) newPosts--;
+				}
 				Serialized serialized;
 				if (preserveExisting) {
-					serializedMap.remove(postNumber);
+					Serialized incoming = serializedMap.remove(postNumber);
+					if (archiveDiff != null && incoming != null) archiveDiff.matched++;
+					if (recoveredMedia != null && incoming != null && !FlagUtils.get(flags, Schema.Posts.Flags.DELETED)) {
+						byte[] merged = mergeRecoveredSoyjakMedia(cursor.getBlob(dataColumn), incoming.post);
+						if (merged != null) recoveredMedia.put(id, merged);
+					}
 					serialized = null;
 				} else {
 					serialized = serializedMap.get(postNumber);
 				}
 				if (serialized != null) {
+					boolean previouslyEdited = FlagUtils.get(flags, Schema.Posts.Flags.MARK_EDITED);
+					if (archiveDiff != null) {
+						archiveDiff.matched++;
+						if (previouslyEdited) archiveDiff.alreadyMarked++;
+					}
 					if (Arrays.equals(serialized.hash, hash)) {
+						if (archiveDiff != null) archiveDiff.identical++;
 						serializedMap.remove(postNumber);
 						serialized = null;
 						if (FlagUtils.get(flags, Schema.Posts.Flags.DELETED)) {
+							if (archiveDiff != null) {
+								archiveDiff.restored++;
+								if (!previouslyEdited) archiveDiff.marked++;
+							}
 							if (restored == null) {
 								restored = new LongSparseArray<>();
 							}
 							restored.put(id, null);
 						}
 					} else {
+						if (archiveDiff != null && FlagUtils.get(flags, Schema.Posts.Flags.DELETED)) archiveDiff.restored++;
 						flags = FlagUtils.set(flags, Schema.Posts.Flags.DELETED |
 								Schema.Posts.Flags.MARK_DELETED, false);
 						boolean contentChanged = true;
+						Post diagnosticOldPost = null;
 						byte[] oldData = getPostData(id);
 						if (oldData != null) {
 							try (JsonSerial.Reader reader = JsonSerial.reader(oldData)) {
 								Post oldPost = Post.deserialize(postNumber, false, reader);
 								contentChanged = !serialized.post.isContentEqual(oldPost, threadKey.chanName);
+								if (archiveDiff != null) diagnosticOldPost = oldPost;
 							} catch (IOException | ParseException e) {
+								if (archiveDiff != null) archiveDiff.corruptOld++;
 								// Preserve the previous behavior if an old cached post cannot be decoded.
 							}
+						} else if (archiveDiff != null) archiveDiff.missingOld++;
+						if (archiveDiff != null) {
+							if (contentChanged) {
+								archiveDiff.contentChanged(serialized.post, diagnosticOldPost);
+								if (!previouslyEdited) archiveDiff.marked++;
+							} else archiveDiff.serializationOnly++;
 						}
 						if (contentChanged) {
 							flags = FlagUtils.set(flags, Schema.Posts.Flags.MARK_EDITED, true);
@@ -1051,6 +1373,7 @@ public class PagesDatabase {
 						serialized.flags = flags;
 					}
 				} else if (!partial && !preserveExisting && !FlagUtils.get(flags, Schema.Posts.Flags.DELETED)) {
+					if (archiveDiff != null) archiveDiff.removed++;
 					if (deleted == null) {
 						deleted = new LongSparseArray<>();
 					}
@@ -1067,16 +1390,31 @@ public class PagesDatabase {
 			}
 		}
 
+		if (recoveredMedia != null) {
+			ContentValues values = new ContentValues(2);
+			Hasher hasher = Hasher.getInstanceSha256();
+			for (int i = 0; i < recoveredMedia.size(); i++) {
+				byte[] data = recoveredMedia.valueAt(i);
+				values.put(Schema.Posts.Columns.DATA, data);
+				values.put(Schema.Posts.Columns.HASH, hasher.calculate(data));
+				database.update(Schema.Posts.TABLE_NAME, values, "rowid = ?",
+						new String[] {Long.toString(recoveredMedia.keyAt(i))});
+			}
+		}
+
 		ArrayList<InsertResult.Reply> replies = new ArrayList<>();
-		long touched = temporary ? 0 : System.currentTimeMillis();
+		long savedAt = System.currentTimeMillis();
+		long touched = temporary ? 0 : savedAt;
 		int updated = 0;
 		if (preserveExisting) {
 			ContentValues values = new ContentValues();
 			values.put(Schema.Meta.Columns.TIME, touched);
+			values.put(Schema.Meta.Columns.SAVED_TIME, savedAt);
 			Expression.Filter metaFilter = threadKey.filterMeta().build();
 			updated = database.update(Schema.Meta.TABLE_NAME, values, metaFilter.value, metaFilter.args);
 		}
 		if (updated == 0) upsertMeta(threadKey, touched, meta);
+		DataRetention.threadCacheTouched(savedAt);
 		if (deleted != null) {
 			updateFlags(threadKey, Expression.LongIterator.create(deleted), "| " +
 					(Schema.Posts.Flags.DELETED | Schema.Posts.Flags.MARK_DELETED));
@@ -1127,8 +1465,26 @@ public class PagesDatabase {
 					});
 		}
 
-		Cache.State state = new Cache.State(UUID.randomUUID(), newThread);
-		return new InsertResult(state, replies, newCount);
+		if (archiveDiff != null) archiveDiff.finish(preserveExisting);
+		Cache.State state = new Cache.State(UUID.randomUUID(), newThread, archiveOperation);
+		return new InsertResult(state, replies, newCount, newPosts);
+	}
+
+	private static byte[] mergeRecoveredSoyjakMedia(byte[] oldData, Post incoming) throws IOException {
+		if (oldData == null) return null;
+		Post cached;
+		try (JsonSerial.Reader reader = JsonSerial.reader(oldData)) {
+			cached = Post.deserialize(incoming.number, false, reader);
+		} catch (IOException | ParseException e) {
+			// A foreground recovery preserves existing rows it cannot decode.
+			return null;
+		}
+		Post merged = cached.mergeRecoveredSoyjakMedia(incoming);
+		if (merged == cached) return null;
+		try (JsonSerial.Writer writer = JsonSerial.writer()) {
+			merged.serialize(writer);
+			return writer.build();
+		}
 	}
 
 	private byte[] getPostData(long rowId) {
@@ -1145,7 +1501,8 @@ public class PagesDatabase {
 			CancellationSignal signal) throws ParseException, OperationCanceledException {
 		Objects.requireNonNull(threadKey);
 		Objects.requireNonNull(cleanup);
-		Diff diff = collectLocks.lock(threadKey, () -> collectDiffPostsLocked(threadKey, cache, cleanup, signal));
+		Cache previous = expireThreadBeforeRead(threadKey) ? null : cache;
+		Diff diff = collectLocks.lock(threadKey, () -> collectDiffPostsLocked(threadKey, previous, cleanup, signal));
 		if (cache == null && diff.cache.isEmpty() && migratePosts(threadKey, MigrationRequest.COLLECT_DIFF_POSTS)) {
 			return collectDiffPosts(threadKey, cache, cleanup, signal);
 		}

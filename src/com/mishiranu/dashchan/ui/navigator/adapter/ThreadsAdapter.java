@@ -91,8 +91,52 @@ public class ThreadsAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder
 	private final SourceLabelProvider sourceLabelProvider;
 
 	private String filterText;
+	// Bound together with the last completed result, never with text still being typed.
+	private String archivePreviewQuery;
 	private final AsyncCatalogSearch<PostItem> catalogSearch;
 	private boolean searchActive;
+	private SearchSnapshot completedSearch;
+	private Runnable restoredSearchAnchor;
+	public static final class SearchSnapshot {
+		private final String query;
+		private final java.util.Locale locale = java.util.Locale.getDefault();
+		private final ArrayList<PostItem> source, result;
+		private SearchSnapshot(String query, List<PostItem> source, List<PostItem> result) {
+			this.query = query; this.source = new ArrayList<>(source); this.result = new ArrayList<>(result);
+		}
+		private boolean matches(String query, List<PostItem> source) {
+			if (!java.util.Objects.equals(this.query, query) || !locale.equals(java.util.Locale.getDefault())
+					|| this.source.size() != source.size()) return false;
+			for (int i = 0; i < source.size(); i++) if (this.source.get(i) != source.get(i)) return false;
+			return true;
+		}
+	}
+	private List<PostItem> searchSource() { return catalogSortedPostItems != null ? catalogSortedPostItems : postItems; }
+	public SearchSnapshot saveSearchSnapshot() {
+		return completedSearch != null && !catalogSearch.isPending() && completedSearch.matches(filterText, searchSource())
+				? completedSearch : null;
+	}
+	public boolean restoreSearchSnapshot(SearchSnapshot snapshot) {
+		if (snapshot == null || !snapshot.matches(filterText, searchSource())) {
+			if (!StringUtils.isEmpty(filterText) && com.mishiranu.dashchan.media.VideoDiagnostics.isExtendedRecording())
+				com.mishiranu.dashchan.media.VideoDiagnostics.recordUi("back_catalog_search restore=async");
+			return false;
+		}
+		List<AdapterListUpdate.Row> before = captureRows();
+		catalogSearch.cancel();
+		filteredPostItems = new ArrayList<>(snapshot.result);
+		completedSearch = snapshot;
+		archivePreviewQuery = "arhivach".equals(configurationSet.chanName) ? filterText : null;
+		dispatchRows(before, true, "restore_search");
+		if (com.mishiranu.dashchan.media.VideoDiagnostics.isExtendedRecording())
+			com.mishiranu.dashchan.media.VideoDiagnostics.recordUi("back_catalog_search restore=retained rows=" + getItemCount());
+		return true;
+	}
+	public boolean isSearchPreviewReady() {
+		return StringUtils.isEmpty(filterText) || !catalogSearch.isPending()
+				&& (searchActive || completedSearch != null || postItems.isEmpty());
+	}
+	public void restoreAnchorAfterSearch(Runnable action) { restoredSearchAnchor = action; }
 	private Preferences.CatalogSort catalogSort = Preferences.CatalogSort.UNSORTED;
 	private boolean cardsMode;
 	private GridMode gridMode;
@@ -113,10 +157,23 @@ public class ThreadsAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder
 				this, fragmentManager, uiManager.dialog().createStackInstance(), null, callback,
 				false, false, false, false, false, null);
 		catalogSearch = new AsyncCatalogSearch<>(postItem -> new CatalogSearch.Document(postItem.getSubject(),
-				postItem.getComment(Chan.get(configurationSet.chanName)).toString()), result -> {
+				postItem.getComment(Chan.get(sourceChanName(postItem))).toString()), result -> {
 			List<AdapterListUpdate.Row> before = captureRows();
 			filteredPostItems = new ArrayList<>(result);
-			dispatchRows(before, false, "search_result");
+			String query = "arhivach".equals(configurationSet.chanName) ? filterText : null;
+			boolean rebind = !java.util.Objects.equals(archivePreviewQuery, query);
+			archivePreviewQuery = query;
+			completedSearch = new SearchSnapshot(filterText, searchSource(), result);
+			dispatchRows(before, rebind, "search_result");
+			Runnable anchor = restoredSearchAnchor; restoredSearchAnchor = null;
+			if (anchor != null) anchor.run();
+			if (com.mishiranu.dashchan.media.VideoDiagnostics.isExtendedRecording())
+				com.mishiranu.dashchan.media.VideoDiagnostics.recordUi("back_catalog_search rows=" + getItemCount()
+						+ " restored_anchor=" + (anchor != null));
+		}, () -> {
+			restoredSearchAnchor = null;
+			if (com.mishiranu.dashchan.media.VideoDiagnostics.isExtendedRecording())
+				com.mishiranu.dashchan.media.VideoDiagnostics.recordUi("back_catalog_search outcome=error rows=" + getItemCount());
 		});
 		registerAdapterDataObserver(new RecyclerView.AdapterDataObserver() {
 			@Override public void onChanged() {
@@ -161,14 +218,16 @@ public class ThreadsAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder
 			return;
 		}
 		PostItem postItem = getItem(position);
+		UiManager.ConfigurationSet itemConfiguration = configurationSet.forChan(sourceChanName(postItem));
 		holder.itemView.setTag(R.id.thread_motion_key, new ThreadMotionKey(postItem.getChanName(),
 				postItem.getBoardName(), postItem.getThreadNumber()));
 		switch (viewType(holder.getItemViewType())) {
 			case THREAD:
 			case THREAD_CARD: {
 				if (payloads.isEmpty()) {
-					uiManager.view().bindThreadView(holder, postItem, configurationSet,
-							sourceLabelProvider != null ? sourceLabelProvider.getSourceLabel(postItem) : null);
+					uiManager.view().bindThreadView(holder, postItem, itemConfiguration,
+							sourceLabelProvider != null ? sourceLabelProvider.getSourceLabel(postItem) : null,
+							archivePreviewQuery);
 				} else {
 					for (Object object : payloads) {
 						if (object instanceof AttachmentItem) {
@@ -181,12 +240,12 @@ public class ThreadsAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder
 			}
 			case THREAD_HIDDEN:
 			case THREAD_CARD_HIDDEN: {
-				uiManager.view().bindThreadHiddenView(holder, postItem, configurationSet);
+				uiManager.view().bindThreadHiddenView(holder, postItem, itemConfiguration);
 				break;
 			}
 			case THREAD_CARD_CELL: {
 				if (payloads.isEmpty()) {
-					uiManager.view().bindThreadCellView(holder, postItem, configurationSet,
+					uiManager.view().bindThreadCellView(holder, postItem, itemConfiguration,
 							gridMode.small, gridMode.gridItemContentHeight,
 							sourceLabelProvider != null ? sourceLabelProvider.getSourceLabel(postItem) : null);
 				} else {
@@ -207,11 +266,34 @@ public class ThreadsAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder
 		super.onViewRecycled(holder);
 	}
 
+	@Override public void onViewAttachedToWindow(@NonNull RecyclerView.ViewHolder holder) {
+		super.onViewAttachedToWindow(holder);
+		if (configurationSet.hasActiveAttachmentPreviews() && holder.getBindingAdapterPosition() != RecyclerView.NO_POSITION) {
+			uiManager.view().retryMissingThreadThumbnail(holder, true);
+		}
+	}
+
+	public void retryVisibleAttachmentPreviews(RecyclerView recyclerView) {
+		if (!configurationSet.hasActiveAttachmentPreviews()) return;
+		Rect visible = new Rect();
+		for (int i = 0; i < recyclerView.getChildCount(); i++) {
+			android.view.View child = recyclerView.getChildAt(i);
+			RecyclerView.ViewHolder holder = recyclerView.getChildViewHolder(child);
+			if (holder.getBindingAdapterPosition() != RecyclerView.NO_POSITION && child.isShown() && child.getGlobalVisibleRect(visible)) {
+				uiManager.view().retryMissingThreadThumbnail(holder, false);
+			}
+		}
+	}
+
+	private String sourceChanName(PostItem postItem) {
+		return sourceLabelProvider != null ? postItem.getChanName() : configurationSet.chanName;
+	}
+
 	private void requestTranslation(PostItem postItem) {
 		if (configurationSet.showTranslatedComments &&
 				!postItem.hasTranslatedComment(configurationSet.translationKey)) {
 			TranslationController.getInstance().requestPostTranslation(postItem,
-					Chan.get(configurationSet.chanName), () -> {
+					Chan.get(sourceChanName(postItem)), () -> {
 				int position = getPostItems().indexOf(postItem);
 				if (position >= 0) {
 					notifyItemChanged(position + getSecretAbuOffset());
@@ -439,7 +521,8 @@ public class ThreadsAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder
 		if (searchActive != active) {
 			searchActive = active;
 			if (active) {
-				if (!StringUtils.isEmpty(filterText)) {
+				if (!StringUtils.isEmpty(filterText) && (completedSearch == null
+						|| !completedSearch.matches(filterText, searchSource()))) {
 					// Resume the same query without clearing its existing rows/scroll position.
 					catalogSearch.submit(catalogSortedPostItems != null ? catalogSortedPostItems : postItems,
 							filterText);
@@ -452,6 +535,7 @@ public class ThreadsAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder
 
 	public void disposeSearch() {
 		searchActive = false;
+		restoredSearchAnchor = null; completedSearch = null;
 		catalogSearch.clear();
 	}
 
@@ -483,10 +567,22 @@ public class ThreadsAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder
 
 	public void applyFilter(String text) {
 		if (!StringUtils.emptyIfNull(filterText).equals(StringUtils.emptyIfNull(text))) {
+			completedSearch = null; restoredSearchAnchor = null;
+			if (searchActive && "arhivach".equals(configurationSet.chanName)
+					&& !StringUtils.isEmpty(text)) {
+				// A query edit does not change the dataset. Keep the last published rows
+				// until the matching generation replaces them in one diff. submit cancels
+				// the previous task. Dataset updates still follow the identity checks below.
+				filterText = text;
+				catalogSearch.submit(catalogSortedPostItems != null ? catalogSortedPostItems : postItems, text);
+				return;
+			}
 			List<AdapterListUpdate.Row> before = captureRows();
 			filterText = text;
 			applyCurrentSortingAndFilter(false, true);
-			dispatchRows(before, false, "filter");
+			boolean clearPreview = archivePreviewQuery != null && StringUtils.isEmpty(text);
+			if (clearPreview) archivePreviewQuery = null;
+			dispatchRows(before, clearPreview, "filter");
 		}
 	}
 
@@ -530,6 +626,8 @@ public class ThreadsAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder
 			}
 		}
 		if (sorting || filter) {
+			if (completedSearch != null && completedSearch.matches(filterText, searchSource())) return;
+			completedSearch = null;
 			catalogSearch.cancel();
 			String text = filterText;
 			if (!StringUtils.isEmpty(text)) {

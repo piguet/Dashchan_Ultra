@@ -62,6 +62,9 @@ public class OnechanChanPerformer extends ChanPerformer {
 	private static final Pattern DATE = Pattern.compile(
 			"([0-9]{1,2})\\s+([а-яА-ЯёЁ]+)(?:\\s+([0-9]{4}))?\\s*@\\s*([0-9]{2}):([0-9]{2}):([0-9]{2})");
 	private static final Pattern MEDIA = Pattern.compile("(?i).*\\.(?:jpe?g|png|gif|webp|webm|mp4)$");
+	// Easter-egg smileys whose HTML has no class or text label.
+	private static final Map<String, String> UNMARKED_SMILEYS = Map.of(
+			"/img/lips.png", ":lips:", "/img/ssaksa.png", ":ssaksa:");
 	private static final String[] MONTHS = {"января", "февраля", "марта", "апреля", "мая", "июня",
 			"июля", "августа", "сентября", "октября", "ноября", "декабря"};
 	private volatile NewsSession bumpSession;
@@ -107,11 +110,12 @@ public class OnechanChanPerformer extends ChanPerformer {
 		} catch (HttpException e) {
 			if (bridge) {
 				// The site no longer accepts the copy: drop it and let the user pass again.
-				OnechanBrowserSession.clearOnForbidden(e.getResponseCode());
-				String status = "status=failed error=" + errorName(e);
+				String type = errorName(e);
+				OnechanBrowserSession.clearOnReadChallenge(type);
+				String status = "status=failed error=" + type;
 				OnechanDiagnostics.setLastResponse(status);
 				OnechanBrowserSession.log("native_error path=" + uri.getPath()
-						+ " code=" + e.getResponseCode() + " type=" + errorName(e));
+						+ " code=" + e.getResponseCode() + " type=" + type);
 			}
 			throw e;
 		}
@@ -447,10 +451,17 @@ public class OnechanChanPerformer extends ChanPerformer {
 		}
 		UrlEncodedEntity entity = new UrlEncodedEntity("referer", page.toString(), "captcha_key", key, "captcha", answer);
 		recordVoteStage(capture, "captcha_submitted");
-		HttpResponse response = addSessionCookies(new HttpRequest(endpoint, data), captcha)
-				.addHeader("Referer", endpoint.toString()).addHeader("Origin", "https://" + endpoint.getAuthority())
-				.setPostMethod(entity).setSuccessOnly(false).setRedirectHandler(HttpRequest.RedirectHandler.NONE)
-				.perform();
+		HttpResponse response;
+		try {
+			response = addSessionCookies(new HttpRequest(endpoint, data), captcha)
+					.addHeader("Referer", endpoint.toString())
+					.addHeader("Origin", "https://" + endpoint.getAuthority())
+					.setPostMethod(entity).setSuccessOnly(false)
+					.setRedirectHandler(HttpRequest.RedirectHandler.NONE).perform();
+		} catch (HttpException e) {
+			OnechanBrowserSession.clearOnChallenge(e.getResponseCode(), errorName(e));
+			throw e;
+		}
 		NewsSession session;
 		Element form;
 		try {
@@ -528,7 +539,12 @@ public class OnechanChanPerformer extends ChanPerformer {
 		}
 		for (Element image : comment.select("img[src]")) {
 			Uri src = Uri.parse(image.absUrl("src"));
-			if (onechanCa && image.hasClass("smiley")) {
+			String path = src.getEncodedPath();
+			String smiley = path != null ? UNMARKED_SMILEYS.get(path) : null;
+			if (smiley != null && OnechanChanMarkup.isSmileySource(locator(), src)) {
+				image.addClass("smiley").attr("alt", smiley);
+			}
+			if (image.hasClass("smiley")) {
 				if (OnechanChanMarkup.isSmileySource(locator(), src)) image.attr("src", src.toString());
 				else image.removeAttr("src");
 				continue;
@@ -731,9 +747,15 @@ public class OnechanChanPerformer extends ChanPerformer {
 			entity.add("captcha", data.captchaData.get(CaptchaData.INPUT));
 		}
 		data.getHolder().setMayResolveFirewallBlock(false);
-		HttpResponse response = addSessionCookies(new HttpRequest(endpoint, data), data.captchaData)
-				.addHeader("Referer", page.toString()).setPostMethod(entity).setSuccessOnly(false)
-				.setRedirectHandler(HttpRequest.RedirectHandler.NONE).perform();
+		HttpResponse response;
+		try {
+			response = addSessionCookies(new HttpRequest(endpoint, data), data.captchaData)
+					.addHeader("Referer", page.toString()).setPostMethod(entity).setSuccessOnly(false)
+					.setRedirectHandler(HttpRequest.RedirectHandler.NONE).perform();
+		} catch (HttpException e) {
+			OnechanBrowserSession.clearOnChallenge(e.getResponseCode(), errorName(e));
+			throw e;
+		}
 		int status = response.getResponseCode();
 		if (status >= 400) {
 			try {

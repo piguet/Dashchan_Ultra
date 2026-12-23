@@ -460,7 +460,7 @@ public class ThemesFragment extends BaseListFragment {
 							.deleteTheme(requireArguments().getString(EXTRA_NAME)));
 				});
 			}
-			return dialogMenu.create();
+			return dialogMenu.create(isCancelable());
 		}
 	}
 

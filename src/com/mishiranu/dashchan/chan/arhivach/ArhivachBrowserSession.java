@@ -7,6 +7,7 @@ import android.util.Log;
 import android.webkit.CookieManager;
 import chan.content.Chan;
 import chan.util.StringUtils;
+import com.mishiranu.dashchan.chan.SiteAccess;
 import com.mishiranu.dashchan.content.AdvancedPreferences;
 import com.mishiranu.dashchan.content.MainApplication;
 import com.mishiranu.dashchan.content.net.UserAgentProvider;
@@ -35,7 +36,6 @@ public final class ArhivachBrowserSession {
 	private static final String CLEARANCE_COOKIE = "cf_clearance";
 	private static final String PREFS_NAME = "arhivach.bridge";
 	private static final String PREF_SAVED_AT = "clearance.savedAt";
-	private static final String SITE_URL = "https://arhivach.vc/";
 
 	private ArhivachBrowserSession() {}
 
@@ -48,6 +48,11 @@ public final class ArhivachBrowserSession {
 		} catch (RuntimeException e) {
 			// Diagnostics must never break the request path.
 		}
+	}
+
+	/** Shared network diagnostics sink for the Arhivach HTTP transport. */
+	public static void event(String name, String details) {
+		log(StringUtils.isEmpty(details) ? name : name + " " + details);
 	}
 
 	public static String fingerprint(String value) {
@@ -77,6 +82,16 @@ public final class ArhivachBrowserSession {
 		return savedAt > 0L && System.currentTimeMillis() - savedAt > TTL_MS;
 	}
 
+	/**
+	 * Drops the stored copy when Cloudflare rejects it. The challenge is reported as
+	 * FIREWALL_BLOCK with response code 0, so checking only for HTTP 403 is not enough.
+	 */
+	public static void clearOnChallenge(String errorType) {
+		if ("FIREWALL_BLOCK".equals(errorType) || "BROWSER_CHALLENGE".equals(errorType)) {
+			clearStoredClearance("challenge");
+		}
+	}
+
 	/** Drops the stored copy. Does not touch the WebView cookies. */
 	public static void clearStoredClearance(String reason) {
 		Chan chan = Chan.get(CHAN_NAME);
@@ -88,17 +103,10 @@ public final class ArhivachBrowserSession {
 		log("clearance_cleared reason=" + reason);
 	}
 
-	/** Explicit user action: clears both the stored copy and the site cookies in the WebView. */
-	public static void resetAccess() {
+	/** Manual reset of reading access only. */
+	public static boolean resetAccess() {
 		clearStoredClearance("user_reset");
-		try {
-			CookieManager manager = CookieManager.getInstance();
-			manager.setCookie(SITE_URL, CLEARANCE_COOKIE + "=; Max-Age=0; Path=/");
-			manager.flush();
-			log("webview_cookies_cleared");
-		} catch (RuntimeException e) {
-			log("webview_cookies_clear_failed " + e.getClass().getSimpleName());
-		}
+		return SiteAccess.expire(CHAN_NAME, CLEARANCE_COOKIE, "arhivach.vc", "arhivach.vc", "www.arhivach.vc");
 	}
 
 	public static String cookieStatus() {

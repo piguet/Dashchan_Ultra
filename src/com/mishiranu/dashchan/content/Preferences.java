@@ -53,6 +53,7 @@ public class Preferences {
 		REPLIES("replies", R.string.replies),
 		HISTORY("history", R.string.history),
 		ARCHIVES("archives", R.string.local_archives),
+		CACHED_MEDIA("cached_media", R.string.cached_media),
 		REDDIT_APP("reddit_app", R.string.reddit_official_app),
 		SETTINGS("settings", R.string.preferences);
 
@@ -65,6 +66,7 @@ public class Preferences {
 		}
 
 		public boolean canHide() { return this != SETTINGS; }
+		public boolean isAvailable() { return this != CACHED_MEDIA || isCachedMediaGalleryEnabled(); }
 	}
 
 	public static boolean isDrawerCustomOrderEnabled() {
@@ -92,7 +94,11 @@ public class Preferences {
 		}
 		// Recover incomplete/old settings without duplicates or losing newly added sections.
 		for (DrawerSection section : getDefaultDrawerSectionOrder()) {
-			if (!result.contains(section)) result.add(section);
+			if (!result.contains(section)) {
+				if (section == DrawerSection.CACHED_MEDIA && result.contains(DrawerSection.ARCHIVES)) {
+					result.add(result.indexOf(DrawerSection.ARCHIVES) + 1, section);
+				} else result.add(section);
+			}
 		}
 		return result;
 	}
@@ -101,6 +107,10 @@ public class Preferences {
 		ArrayList<String> keys = new ArrayList<>();
 		for (DrawerSection section : sections) {
 			if (!keys.contains(section.key)) keys.add(section.key);
+		}
+		if (!keys.contains(DrawerSection.CACHED_MEDIA.key)) {
+			int position = getDrawerSectionOrder().indexOf(DrawerSection.CACHED_MEDIA);
+			keys.add(Math.max(0, Math.min(position, keys.size())), DrawerSection.CACHED_MEDIA.key);
 		}
 		PREFERENCES.editAsync().put(KEY_DRAWER_SECTION_ORDER, String.join(",", keys)).close();
 	}
@@ -609,6 +619,8 @@ public class Preferences {
 	public static final int MAX_CACHE_SIZE = 8000;
 	public static final int STEP_CACHE_SIZE = 100;
 	public static final int DEFAULT_CACHE_SIZE = 1000;
+	public static final String KEY_ATTACHMENT_THUMBNAILS_CACHE_SIZE = "attachment_thumbnails_cache_size";
+	public static final int DEFAULT_ATTACHMENT_THUMBNAILS_CACHE_SIZE = 500;
 
 	static {
 		if (PREFERENCES != null && !PREFERENCES.getBoolean(KEY_CACHE_SIZE_1GB_MIGRATED, false)) {
@@ -625,6 +637,11 @@ public class Preferences {
 	public static int getCacheSize() {
 		return Math.max(MIN_CACHE_SIZE, Math.min(MAX_CACHE_SIZE,
 				PREFERENCES.getInt(KEY_CACHE_SIZE, DEFAULT_CACHE_SIZE)));
+	}
+
+	public static int getAttachmentThumbnailsCacheSize() {
+		return Math.max(MIN_CACHE_SIZE, Math.min(MAX_CACHE_SIZE, PREFERENCES.getInt(
+				KEY_ATTACHMENT_THUMBNAILS_CACHE_SIZE, DEFAULT_ATTACHMENT_THUMBNAILS_CACHE_SIZE)));
 	}
 
 	public static final ChanKey KEY_CAPTCHA = new ChanKey("captcha");
@@ -1397,11 +1414,21 @@ public class Preferences {
 
 	public static final String KEY_FAVORITES_ORDER = "favorites_order";
 	public static final FavoritesOrder DEFAULT_FAVORITES_ORDER = FavoritesOrder.DATE_DESC;
+	public static final String KEY_FAVORITE_FOLDERS = "favorite_folders";
+	public static final boolean DEFAULT_FAVORITE_FOLDERS = false;
 	public static final String KEY_FAVORITES_GROUP_BY_BOARD = "favorites_group_by_board";
 	public static final boolean DEFAULT_FAVORITES_GROUP_BY_BOARD = false;
 	public static final String KEY_FAVORITES_UNREAD_FIRST = "favorites_unread_first";
 	public static final boolean DEFAULT_FAVORITES_UNREAD_FIRST = true;
 	private static final String KEY_FAVORITE_BOARD_GROUPS_COLLAPSED = "favorite_board_groups_collapsed";
+
+	public static boolean isFavoriteFoldersEnabled() {
+		return PREFERENCES.getBoolean(KEY_FAVORITE_FOLDERS, DEFAULT_FAVORITE_FOLDERS);
+	}
+
+	public static void enableFavoriteFolders() {
+		PREFERENCES.edit().put(KEY_FAVORITE_FOLDERS, true).close();
+	}
 
 	public static boolean isFavoritesGroupedByBoard() {
 		return PREFERENCES.getBoolean(KEY_FAVORITES_GROUP_BY_BOARD, DEFAULT_FAVORITES_GROUP_BY_BOARD);
@@ -1609,6 +1636,33 @@ public class Preferences {
 
 	public static String getLocale() {
 		return PREFERENCES.getString(KEY_LOCALE, LocaleManager.DEFAULT_LOCALE);
+	}
+
+	public enum DisplayDateFormat {
+		SYSTEM("system", R.string.date_format_system, null, null),
+		DAY_FIRST("day_first", R.string.date_format_day_first, "dd/MM/yy", "dd/MM"),
+		MONTH_FIRST("month_first", R.string.date_format_month_first, "MM/dd/yy", "MM/dd"),
+		YEAR_FIRST("year_first", R.string.date_format_year_first, "yyyy-MM-dd", "MM-dd");
+
+		public final String value;
+		public final int titleResId;
+		public final String pattern;
+		public final String shortPattern;
+
+		DisplayDateFormat(String value, int titleResId, String pattern, String shortPattern) {
+			this.value = value;
+			this.titleResId = titleResId;
+			this.pattern = pattern;
+			this.shortPattern = shortPattern;
+		}
+	}
+
+	public static final String KEY_DISPLAY_DATE_FORMAT = "display_date_format";
+	public static final DisplayDateFormat DEFAULT_DISPLAY_DATE_FORMAT = DisplayDateFormat.SYSTEM;
+
+	public static DisplayDateFormat getDisplayDateFormat() {
+		return getEnumValue(KEY_DISPLAY_DATE_FORMAT, DisplayDateFormat.values(),
+				DEFAULT_DISPLAY_DATE_FORMAT, format -> format.value);
 	}
 
 	public static final String KEY_LOCK_DRAWER = "lock_drawer";
@@ -2365,11 +2419,50 @@ public class Preferences {
 		return PREFERENCES.getBoolean(KEY_S24_ULTRA_ONEUI9_TOOLBAR_FIX, DEFAULT_S24_ULTRA_ONEUI9_TOOLBAR_FIX);
 	}
 
+	public static final String KEY_PIXEL_8_ANDROID_17_VIDEO_FIX = "experimental_pixel_8_android_17_video_fix";
+	public static final boolean DEFAULT_PIXEL_8_ANDROID_17_VIDEO_FIX = true;
+
+	public static boolean isPixel8Android17VideoFixEnabled() {
+		return PREFERENCES.getBoolean(KEY_PIXEL_8_ANDROID_17_VIDEO_FIX, DEFAULT_PIXEL_8_ANDROID_17_VIDEO_FIX);
+	}
+
 	public static final String KEY_LENOVO_TB375FC_BACK_FIX = "experimental_lenovo_tb375fc_back_fix";
-	public static final boolean DEFAULT_LENOVO_TB375FC_BACK_FIX = false;
+	public static final boolean DEFAULT_LENOVO_TB375FC_BACK_FIX = true;
+	private static final String KEY_DEVICE_COMPATIBILITY_DEFAULTS_MIGRATED = "device_compatibility_defaults_v1_migrated";
+
+	static {
+		if (PREFERENCES != null && MainApplication.getInstance().isMainProcess()) {
+			migrateDeviceCompatibilityDefaults(PREFERENCES);
+		}
+	}
+
+	static void migrateDeviceCompatibilityDefaults(SharedPreferences preferences) {
+		if (!preferences.getBoolean(KEY_DEVICE_COMPATIBILITY_DEFAULTS_MIGRATED, false)) {
+			// Enable both fixes for existing installations once, then preserve subsequent choices.
+			try (SharedPreferences.Editor editor = preferences.edit()) {
+				editor.put(KEY_LENOVO_TB375FC_BACK_FIX, DEFAULT_LENOVO_TB375FC_BACK_FIX);
+				editor.put(KEY_PIXEL_8_ANDROID_17_VIDEO_FIX, DEFAULT_PIXEL_8_ANDROID_17_VIDEO_FIX);
+				editor.put(KEY_DEVICE_COMPATIBILITY_DEFAULTS_MIGRATED, true);
+			}
+		}
+	}
 
 	public static boolean isLenovoTb375fcBackFixEnabled() {
 		return PREFERENCES.getBoolean(KEY_LENOVO_TB375FC_BACK_FIX, DEFAULT_LENOVO_TB375FC_BACK_FIX);
+	}
+
+	public static final String KEY_ONEPLUS_LE2101_BACK_FIX = "experimental_oneplus_le2101_back_fix";
+	public static final boolean DEFAULT_ONEPLUS_LE2101_BACK_FIX = false;
+
+	public static boolean isOnePlusLe2101BackFixEnabled() {
+		return PREFERENCES.getBoolean(KEY_ONEPLUS_LE2101_BACK_FIX, DEFAULT_ONEPLUS_LE2101_BACK_FIX);
+	}
+
+	public static final String KEY_CACHED_MEDIA_GALLERY = "experimental_cached_media_gallery";
+	public static final boolean DEFAULT_CACHED_MEDIA_GALLERY = false;
+
+	public static boolean isCachedMediaGalleryEnabled() {
+		return PREFERENCES.getBoolean(KEY_CACHED_MEDIA_GALLERY, DEFAULT_CACHED_MEDIA_GALLERY);
 	}
 
 	public static final String KEY_ATTACHMENT_GALLERY = "experimental_attachment_gallery";
@@ -2377,6 +2470,13 @@ public class Preferences {
 
 	public static boolean isAttachmentGalleryEnabled() {
 		return PREFERENCES.getBoolean(KEY_ATTACHMENT_GALLERY, DEFAULT_ATTACHMENT_GALLERY);
+	}
+
+	public static final String KEY_ATTACHMENT_GALLERY_CACHED_MEDIA = "attachment_gallery_cached_media";
+	public static final boolean DEFAULT_ATTACHMENT_GALLERY_CACHED_MEDIA = true;
+
+	public static boolean isAttachmentGalleryCachedMediaEnabled() {
+		return PREFERENCES.getBoolean(KEY_ATTACHMENT_GALLERY_CACHED_MEDIA, DEFAULT_ATTACHMENT_GALLERY_CACHED_MEDIA);
 	}
 
 	public enum AttachmentGalleryStart {
@@ -2408,6 +2508,37 @@ public class Preferences {
 
 	public static void setAttachmentGalleryLastAlbum(String album) {
 		PREFERENCES.edit().put(KEY_ATTACHMENT_GALLERY_LAST_ALBUM, album).close();
+	}
+
+	public enum AttachmentGalleryDownloadsView {
+		ALL_FILES("all", R.string.attachment_gallery_downloads_view_all),
+		FOLDERS("folders", R.string.attachment_gallery_downloads_view_folders);
+
+		public final String value;
+		public final int titleResId;
+
+		AttachmentGalleryDownloadsView(String value, int titleResId) {
+			this.value = value;
+			this.titleResId = titleResId;
+		}
+	}
+
+	public static final String KEY_ATTACHMENT_GALLERY_DOWNLOADS_VIEW = "attachment_gallery_downloads_view";
+	public static final AttachmentGalleryDownloadsView DEFAULT_ATTACHMENT_GALLERY_DOWNLOADS_VIEW =
+			AttachmentGalleryDownloadsView.ALL_FILES;
+	private static final String KEY_ATTACHMENT_GALLERY_LAST_DOWNLOADS_FOLDER = "attachment_gallery_last_downloads_folder";
+
+	public static AttachmentGalleryDownloadsView getAttachmentGalleryDownloadsView() {
+		return getEnumValue(KEY_ATTACHMENT_GALLERY_DOWNLOADS_VIEW, AttachmentGalleryDownloadsView.values(),
+				DEFAULT_ATTACHMENT_GALLERY_DOWNLOADS_VIEW, view -> view.value);
+	}
+
+	public static String getAttachmentGalleryLastDownloadsFolder() {
+		return PREFERENCES.getString(KEY_ATTACHMENT_GALLERY_LAST_DOWNLOADS_FOLDER, null);
+	}
+
+	public static void setAttachmentGalleryLastDownloadsFolder(String folder) {
+		PREFERENCES.edit().put(KEY_ATTACHMENT_GALLERY_LAST_DOWNLOADS_FOLDER, folder).close();
 	}
 
 	public enum AttachmentGalleryAttachSide {
@@ -3435,6 +3566,17 @@ public class Preferences {
 
 	public static boolean isAttachmentVideoPreview() {
 		return PREFERENCES.getBoolean(KEY_ATTACHMENT_VIDEO_PREVIEW, DEFAULT_ATTACHMENT_VIDEO_PREVIEW);
+	}
+
+	public static final String KEY_ADAPTIVE_WATCHER = "experimental_adaptive_watcher";
+	public static final boolean DEFAULT_ADAPTIVE_WATCHER = false;
+
+	public static boolean isAdaptiveWatcherEnabled() {
+		return PREFERENCES.getBoolean(KEY_ADAPTIVE_WATCHER, DEFAULT_ADAPTIVE_WATCHER);
+	}
+
+	public static long getExplicitFavoriteWatcherInterval() {
+		return PREFERENCES.contains(KEY_WATCHER_REFRESH_INTERVAL) ? getWatcherRefreshInterval() * 1000L : 0L;
 	}
 
 	public static final String KEY_WATCHER_REFRESH_INTERVAL = "watcher_refresh_interval";

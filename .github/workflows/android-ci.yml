@@ -255,6 +255,9 @@ jobs:
         if: steps.validation.outputs.build_required != 'true'
         run: echo 'Only documentation, update metadata, or the protected signing workflow changed; APK compilation is not required.'
 
+      - name: Verify Soyjak posting remains enabled
+        run: python3 tools/check_soyjak_posting.py
+
       - name: Set up Java
         if: steps.validation.outputs.build_required == 'true'
         uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
@@ -499,11 +502,38 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Link to the test APK
-        if: steps.upload-test-apk.outputs.artifact-url != ''
+      - name: Download the raw signed test APK
+        if: steps.test-apk.outputs.path != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.upload-test-apk.outputs.artifact-id }}
+          path: ${{ runner.temp }}/downloaded-test-apk
+          skip-decompress: true
+
+      - name: Verify the downloaded APK and link to it
+        if: steps.test-apk.outputs.path != ''
         env:
+          SIGNED_APK: ${{ steps.test-apk.outputs.path }}
           APK_DOWNLOAD_URL: ${{ steps.upload-test-apk.outputs.artifact-url }}
         run: |
+          set -euo pipefail
+          test -n "$APK_DOWNLOAD_URL"
+          downloaded_apk="$RUNNER_TEMP/downloaded-test-apk/$(basename "$SIGNED_APK")"
+          cmp "$SIGNED_APK" "$downloaded_apk"
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          "$sdk/build-tools/36.0.0/apksigner" verify --verbose "$downloaded_apk"
+          python3 - "$downloaded_apk" "$NATIVE_ABIS" <<'PY'
+          import sys
+          from zipfile import ZipFile
+
+          with ZipFile(sys.argv[1]) as apk:
+              abis = {name.split('/')[1] for name in apk.namelist()
+                      if name.startswith('lib/') and name.endswith('.so')}
+          expected = set(sys.argv[2].split(','))
+          if abis != expected:
+              raise SystemExit(f'Expected native ABIs {sorted(expected)}, found {sorted(abis)}')
+          print(f'Verified native ABIs: {", ".join(sorted(abis))}')
+          PY
           {
             printf '[Download the signed test APK (%s)](%s)\n\n' "$BUILD_SCOPE" "$APK_DOWNLOAD_URL"
             printf '%s\n' 'Sign in to GitHub to download the APK. Each CI run uses a new test signing key, so Android cannot install it as an update over a different build.'
